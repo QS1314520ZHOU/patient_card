@@ -21,7 +21,7 @@
   /** vars(hex) 返回需要写入 :root 的 CSS 变量；contrastOn 用于可读性提示 */
   var ITEMS = [
     {
-      key: 'newHead', label: '昨日收治卡头（渐变终点色）', desc: '北京时间 昨日08:00 ~ 今日08:00 入科：卡头由普通蓝渐变到此色',
+      key: 'newHead', label: '新收病人卡头', desc: '当天新收（北京时间昨日08:00至今日08:00入科）的卡头统一颜色',
       def: '#10B9A0', contrastOn: '#FFFFFF', contrastLabel: '白字',
       presets: ['#10B9A0', '#0EA5A4', '#10B981', '#0891B2', '#7C3AED', '#DB2777'],
       vars: function (hex) { return { '--new-head': hex, '--new-head-2': hex }; }

@@ -29,6 +29,23 @@ class HandoverAiTest {
    assertTrue(result.availableSources.stream().anyMatch(x->x.id.equals("O81")));assertFalse(result.sources.stream().anyMatch(x->x.id.equals("O81")));
   }finally{server.stop(0);}
  }
+ @Test void keepsSupplementSeparateFromHistoricalRetrievalAndPreservesStructuredOriginal(){
+  ObjectMapper mapper=new ObjectMapper();List<String> embedded=new ArrayList<>(),prompts=new ArrayList<>();
+  HandoverAi ai=new HandoverAi(mapper){
+   @Override List<double[]> embed(List<String> inputs){embedded.addAll(inputs);return java.util.Collections.nCopies(inputs.size(),new double[]{1,0});}
+   @Override com.fasterxml.jackson.databind.JsonNode post(String path,Object req){prompts.add(mapper.valueToTree(req).path("messages").path(1).path("content").asText());return mapper.valueToTree(Map.of("choices",List.of(Map.of("finish_reason","stop","message",Map.of("content","S现况\n合成 [N1] [N2] [N3] [O1]")))));}
+  };
+  for(var e:Map.of("base","http://localhost","model","synthetic","embeddingModel","synthetic").entrySet())ReflectionTestUtils.setField(ai,e.getKey(),e.getValue());
+  HandoverData.Snapshot snap=new HandoverData.Snapshot();snap.from="2026-11-20T08:00";snap.to="2026-11-21T08:00";snap.asOf="2026-11-21T10:00";
+  var recent=source("N1","合成本班",true);recent.time="2026-11-20T10:00";
+  var history=source("N2","合成历史背景",false);history.time="2026-11-19T10:00";
+  var supplement=source("N3","合成窗口后补充",false);supplement.time="2026-11-21T09:00";
+  var order=source("O1","合成医嘱"+"x".repeat(700),true);order.kind="医嘱";order.time=recent.time;
+  snap.sources.addAll(List.of(recent,history,supplement,order));var result=ai.generate(snap);
+  assertEquals(2,embedded.size(),"only historical notes should be retrieval candidates");assertTrue(embedded.get(1).contains("合成历史背景"));
+  assertTrue(prompts.get(0).contains("（窗口后补充）"));assertTrue(prompts.get(0).contains("（窗口前背景）"));
+  var returned=result.sources.stream().filter(x->x.id.equals("O1")).findFirst().orElseThrow();assertEquals(order.text,returned.text);assertTrue(returned.excerpted);assertEquals(500,returned.sentChars);
+ }
  @Test void cosineHandlesZeroAndOrder(){assertEquals(0,HandoverAi.cosine(new double[]{0,0},new double[]{1,0}));assertTrue(HandoverAi.cosine(new double[]{1,0},new double[]{1,0})>HandoverAi.cosine(new double[]{1,0},new double[]{0,1}));}
  static HandoverData.Source source(String id,String text,boolean window){HandoverData.Source s=new HandoverData.Source();s.id=id;s.kind="病程";s.title="合成测试";s.text=text;s.time="2026-11-11T10:00";s.window=window;return s;}
  @Test void rejectsUnknownCitationAndIncompleteModelResponse() throws Exception {

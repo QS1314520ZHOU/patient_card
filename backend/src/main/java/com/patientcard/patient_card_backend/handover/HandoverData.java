@@ -118,7 +118,7 @@ public class HandoverData {
   out.warnings.add("结构化资料仅展示可读取的记录，不代表完整医嘱、完整管路或完整评分；缺项须核对。");
  }
  private static void add(Snapshot out,String prefix,int[] next,String kind,String title,Date time,String text,Window win,boolean stale){
-  Source s=new Source();s.id=prefix+next[0]++;s.kind=kind;s.title=title.length()>200?title.substring(0,200):title;s.time=LocalDateTime.ofInstant(time.toInstant(),ZONE).toString();s.text=text.length()>500?text.substring(0,500):text;s.window=win.contains(LocalDateTime.ofInstant(time.toInstant(),ZONE));s.stale=stale;out.sources.add(s);
+  Source s=new Source();s.id=prefix+next[0]++;s.kind=kind;s.title=title;s.time=LocalDateTime.ofInstant(time.toInstant(),ZONE).toString();s.text=text;s.window=win.contains(LocalDateTime.ofInstant(time.toInstant(),ZONE));s.stale=stale;out.sources.add(s);
  }
 
 }

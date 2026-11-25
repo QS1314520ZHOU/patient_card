@@ -1,0 +1,8 @@
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const fs=require('fs'),path=require('path'),assert=require('assert');
+(async()=>{const browser=await chromium.launch({channel:'msedge',headless:true});const page=await browser.newPage();let release,started;const pending=new Promise(r=>release=r),requested=new Promise(r=>started=r);
+await page.route('**/*',async route=>{const url=new URL(route.request().url());if(url.pathname.startsWith('/api/patients/dashboard/')){started();await pending;return route.fulfill({json:[{id:'synthetic',name:'合成患者',mrn:'synthetic',hisBed:'测试床',status:'admitted'}]});}if(url.pathname.startsWith('/api/'))return route.fulfill({json:[]});const name=url.pathname==='/'?'index.html':path.basename(url.pathname);const file=path.resolve('backend/src/main/resources/static',name);if(fs.existsSync(file)&&fs.statSync(file).isFile())return route.fulfill({path:file});return route.fulfill({status:404,body:''});});
+await page.goto('http://synthetic.test/?deptCode=test');await requested;
+await page.evaluate(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'HOSPITAL_LOGOUT'}})));release();await page.waitForTimeout(700);
+assert.deepEqual(await page.evaluate(()=>{const c=window.patientCardHandoverContext();return {dept:c.deptCode,count:c.patients.length};}),{dept:'',count:0},'late dashboard response must not restore patients after logout');
+await page.click('#btnAiHandover');assert.equal(await page.locator('#aiPatient option').count(),0);await browser.close();console.log('PASS: full-page synthetic logout while dashboard response is pending');})().catch(e=>{console.error(e);process.exit(1)});

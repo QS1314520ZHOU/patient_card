@@ -2,13 +2,19 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const dlg=$('aiHandoverDialog'), select=$('aiPatient'), draft=$('aiDraft'), status=$('aiStatus'), warnings=$('aiWarnings'), sources=$('aiSources');
-  let sectionEditors=[],brief=true;
-  let generation=0, currentDept='', controller=null, chartController=null;
+  let sectionEditors=[],brief=true,draftDirty=false;
+  let generation=0, currentDept='',currentPatientKey='', controller=null, chartController=null;
   function resizeDraft(){draft.style.height='auto';draft.style.height=(draft.scrollHeight+2)+'px';}
-  function clear(){ brief=true;sectionEditors=[];$('aiBrief').replaceChildren();$('aiRawRecords').replaceChildren();$('aiSourcePanel').open=false;updateBrief();$('aiSections').replaceChildren();$('aiIdentity').replaceChildren();$('aiWindow').textContent=''; draft.value='';draft.style.height='';warnings.replaceChildren();sources.replaceChildren();$('aiConfirm').disabled=true;$('aiConfirmed').textContent='';status.textContent=''; $('aiChart').replaceChildren();$('aiChartStatus').textContent='';$('aiChartGenerate').disabled=false; }
+  function clear(){ draftDirty=false;brief=true;sectionEditors=[];$('aiBrief').replaceChildren();$('aiRawRecords').replaceChildren();$('aiSourcePanel').open=false;updateBrief();$('aiSections').replaceChildren();$('aiIdentity').replaceChildren();$('aiWindow').textContent=''; draft.value='';draft.style.height='';warnings.replaceChildren();sources.replaceChildren();$('aiConfirm').disabled=true;$('aiConfirmed').textContent='';status.textContent=''; $('aiChart').replaceChildren();$('aiChartStatus').textContent='';$('aiChartGenerate').disabled=false; }
   function cancel(){generation++;if(controller)controller.abort();controller=null;if(chartController)chartController.abort();chartController=null;}
   function state(){return window.patientCardHandoverContext ? window.patientCardHandoverContext() : {deptCode:'',patients:[]};}
-  function valid(dept,id,serial){const ctx=state();return dlg.open&&serial===generation&&dept===ctx.deptCode&&id===select.value&&ctx.patients.some(p=>String(p.id)===id);}
+  function valid(dept,id,serial){const ctx=state();return dlg.open&&serial===generation&&dept===ctx.deptCode&&id===select.value&&ctx.patients.some(p=>String(p.id)===id&&patientKey(p)===currentPatientKey);}
+  const patientKey=p=>JSON.stringify([p.id,p.name,p.bed,p.encounter]);
+  function rememberPatient(){const p=state().patients.find(p=>String(p.id)===select.value);currentPatientKey=p?patientKey(p):'';}
+  function invalidateContext(){cancel();clear();select.disabled=true;$('aiLoad').disabled=true;$('aiGenerate').disabled=true;$('aiChartGenerate').disabled=true;status.textContent='科室、患者或住院信息已变化，旧资料已清除，请关闭后重新打开。';}
+  function ensureContext(){if(!valid(currentDept,select.value,generation)){invalidateContext();return false;}return true;}
+  window.addEventListener('patient-card-context-changed',()=>{if(dlg.open)ensureContext();});
+  const contextError=message=>['患者住院或入科信息已改变，请重新打开','当前科室中找不到有效的在科患者或住院号','缺少住院时间，无法安全限定本次住院范围'].includes(message);
   function renderWarnings(items){warnings.replaceChildren();if(!items||!items.length)return;const box=document.createElement('details'),summary=document.createElement('summary');summary.textContent='数据提醒（'+items.length+'）';box.append(summary);items.forEach(t=>{const p=document.createElement('p');p.textContent='• '+t;box.append(p);});warnings.append(box);}
   const formatTime = value => value ? String(value).replace('T',' ').slice(0,16) : '时间未知';
   function renderSources(items, generated, window){
@@ -59,7 +65,7 @@
     const missing=[];
     const groups=[['病情变化',e=>e.title.startsWith('S')],['当前支持与分系统评估',e=>e.title.startsWith('A')],['已记录计划与待确认',e=>e.title.startsWith('R')],['特殊交班与物品',e=>['特殊交班','物品交接'].includes(e.title)],['未分区原稿 · 需人工归类',e=>e.title==='未分区原稿']];
     groups.forEach(([label,match])=>{const entries=sectionEditors.filter(match);if(!entries.length)return;const box=document.createElement('article'),heading=document.createElement('h4');box.className='morning-card';heading.textContent=label;box.append(heading);
-      entries.forEach(e=>{const text=e.input.value.trim();if(!text||text==='待核对'){missing.push(e.title);return;}const row=document.createElement('div'),title=document.createElement('strong'),body=document.createElement('p');row.className='morning-row';title.textContent=e.title;body.textContent=text;row.append(title,body);const refs=document.createElement("div");refs.className="morning-refs";[...new Set(text.match(/\b[A-Z]\d+\b/g)||[])].forEach(id=>{if($("ai-source-"+id))refs.append(sourceLink(id,"["+id+"] 查看依据"));});if(!refs.childElementCount)refs.textContent="未标注有效来源，待核对";body.append(refs);box.append(row);});
+      entries.forEach(e=>{const text=e.input.value.trim();if(!text||text==='待核对'){missing.push(e.title);return;}const row=document.createElement('div'),title=document.createElement('strong'),body=document.createElement('p');row.className='morning-row';title.textContent=e.title;body.textContent=text;row.append(title,body);const refs=document.createElement("div");refs.className="morning-refs";[...new Set(text.match(/\b[A-Z]\d+\b/g)||[])].forEach(id=>{if($("ai-source-"+id))refs.append(sourceLink(id,"["+id+"] 查看依据"));else{const note=document.createElement("span");note.textContent="["+id+"] 来源不存在，待核对";refs.append(note);}});if(!refs.childElementCount)refs.textContent="未标注有效来源，待核对";body.append(refs);box.append(row);});
       if(box.children.length===1){const p=document.createElement('p');p.textContent='资料待核对，不表示无异常或已完成。';box.append(p);}root.append(box);
     });
     if(missing.length){const p=document.createElement('p');p.className='morning-missing';p.textContent='待核对栏目：'+missing.join('、')+'。';root.append(p);}
@@ -80,17 +86,19 @@
       const box=document.createElement('details'),heading=document.createElement('summary'),input=document.createElement('textarea'),refs=document.createElement('div');
       box.className='isbar-section';box.open=text!=='待核对';heading.textContent=title+(text==='待核对'?' · 待核对':'');input.value=text;input.rows=2;input.setAttribute('aria-label',title+'草稿');
       const paintRefs=()=>{refs.replaceChildren();const ids=[...new Set((input.value.match(/\b[A-Z]\d+\b/g)||[]))];if(!ids.length)refs.textContent='未标注来源，需人工核对';ids.forEach(id=>{const source=(data.availableSources||data.sources||[]).find(s=>s.id===id);if(!source){const note=document.createElement('span');note.textContent='['+id+'] 来源不存在，待核对';refs.append(note);return;}refs.append(sourceLink(id,'['+id+'] '+(source.title||source.kind)));});};
-      input.addEventListener('input',()=>{$('aiConfirmed').textContent='';$('aiConfirm').disabled=!sectionEditors.some(e=>e.input.value.trim());paintRefs();});paintRefs();
+      input.addEventListener('input',()=>{draftDirty=true;heading.textContent=title+(!input.value.trim()||input.value.trim()==='待核对'?' · 待核对':'');$('aiConfirmed').textContent='';$('aiConfirm').disabled=!sectionEditors.some(e=>e.input.value.trim());paintRefs();});paintRefs();
       box.append(heading,input,refs);$('aiSections').append(box);sectionEditors.push({title,box,input});
     });updateBrief();
   }
   async function run(generate){
-    const ctx=state(), dept=ctx.deptCode,id=select.value;cancel();clear();const serial=generation;
+    if(!ensureContext())return;
+    if(draftDirty&&!window.confirm('当前草稿有人工修改，重新读取或生成成功后将替换这些修改。是否继续？'))return;
+    const ctx=state(), dept=ctx.deptCode,id=select.value;cancel();const serial=generation;
     if(!dept||!id||dept!==currentDept||!ctx.patients.some(p=>String(p.id)===id)){status.textContent='科室或患者已变化，请关闭后重新打开。';return;}
-    controller=new AbortController();$('aiLoad').disabled=true;$('aiGenerate').disabled=true;status.textContent=generate?'正在读取资料并生成草稿，请稍候…':'正在读取病程和体征…';
-    try {const q=new URLSearchParams({dept,patient:id}),resp=await fetch('/api/handover/'+(generate?'generate':'snapshot')+'?'+q,{method:generate?'POST':'GET',cache:'no-store',signal:controller.signal,headers:generate?{'Content-Type':'application/json'}:{}});const data=await resp.json();if(!valid(dept,id,serial))return;if(!resp.ok)throw new Error(data.error||'请求失败');renderWarnings(data.warnings);renderSources(data.availableSources||data.sources,generate,data);renderRaw(data);renderContext(data);if(generate){renderSections(data);draft.value=data.draft||'';resizeDraft();$('aiConfirm').disabled=!draft.value;status.textContent='晨会重点已生成，请结合关键原始记录与来源核对。';}else status.textContent=`读取完成，交班时段 ${data.from} 至 ${data.to}（不含结束）。`;
+    controller=new AbortController();$('aiLoad').disabled=true;$('aiGenerate').disabled=true;$('aiChartGenerate').disabled=true;status.textContent=generate?'正在读取资料并生成草稿，请稍候…':'正在读取病程和体征…';
+    try {const q=new URLSearchParams({dept,patient:id}),resp=await fetch('/api/handover/'+(generate?'generate':'snapshot')+'?'+q,{method:generate?'POST':'GET',cache:'no-store',signal:controller.signal,headers:generate?{'Content-Type':'application/json'}:{}});const data=await resp.json();if(!valid(dept,id,serial))return;if(!resp.ok){if(contextError(data.error))invalidateContext();throw new Error(data.error||'请求失败');}clear();renderWarnings(data.warnings);renderSources(data.availableSources||data.sources,generate,data);renderRaw(data);renderContext(data);if(generate){renderSections(data);draft.value=data.draft||'';resizeDraft();$('aiConfirm').disabled=!draft.value;status.textContent='晨会重点已生成，请结合关键原始记录与来源核对。';}else status.textContent=`读取完成，交班时段 ${data.from} 至 ${data.to}（不含结束）。`;
     }catch(e){if(valid(dept,id,serial)&&e.name!=='AbortError')status.textContent=e.message||'读取失败，请重试。';}
-    finally{if(serial===generation){$('aiLoad').disabled=false;$('aiGenerate').disabled=false;controller=null;}}
+    finally{if(serial===generation){$('aiLoad').disabled=false;$('aiGenerate').disabled=false;$('aiChartGenerate').disabled=false;controller=null;}}
   }
   const chartDate = n => new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(n));
   const shortDate = n => chartDate(n).replace(/^\d{4}\//,'');
@@ -147,13 +155,13 @@
   async function loadChart(){
     const ctx=state(),dept=ctx.deptCode,id=select.value,serial=generation;if(!dept||!id||dept!==currentDept||!valid(dept,id,serial)){$('aiChartStatus').textContent='科室或患者已变化，请关闭后重新打开。';return;}
     if(chartController)chartController.abort();const active=new AbortController();chartController=active;$('aiChartGenerate').disabled=true;$('aiChart').replaceChildren();$('aiChartStatus').textContent='正在读取近24小时资料并推荐指标，请稍候…';
-    try{const q=new URLSearchParams({dept,patient:id}),res=await fetch('/api/handover/trends?'+q,{method:'POST',cache:'no-store',signal:active.signal});const data=await res.json();if(!valid(dept,id,serial)||chartController!==active)return;if(!res.ok)throw new Error(data.error||'图表读取失败');if(!data.tracks.length&&!data.medications.length){$('aiChartStatus').textContent='未读取到可展示的记录，不代表没有记录。';}else $('aiChartStatus').textContent='';renderChart(data);
+    try{const q=new URLSearchParams({dept,patient:id}),res=await fetch('/api/handover/trends?'+q,{method:'POST',cache:'no-store',signal:active.signal});const data=await res.json();if(!valid(dept,id,serial)||chartController!==active)return;if(!res.ok){if(contextError(data.error))invalidateContext();throw new Error(data.error||'图表读取失败');}if(!data.tracks.length&&!data.medications.length){$('aiChartStatus').textContent='未读取到可展示的记录，不代表没有记录。';}else $('aiChartStatus').textContent='';renderChart(data);
     }catch(e){if(valid(dept,id,serial)&&e.name!=='AbortError')$('aiChartStatus').textContent=e.message||'图表读取失败';}finally{if(chartController===active){chartController=null;$('aiChartGenerate').disabled=false;}}
   }
   $('aiChartGenerate').addEventListener('click',loadChart);
-  $('btnAiHandover').addEventListener('click',()=>{cancel();clear();const ctx=state();currentDept=ctx.deptCode;select.replaceChildren();const bedCollator=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'});const patients=ctx.patients.map((p,i)=>({p,i})).sort((a,b)=>{const x=String(a.p.bed||'').trim(),y=String(b.p.bed||'').trim();if(!x||!y)return x===y?a.i-b.i:x?-1:1;return bedCollator.compare(x,y)||a.i-b.i;}).map(x=>x.p);patients.forEach(p=>{if(!p.id)return;const opt=document.createElement('option');opt.value=String(p.id);opt.textContent=(p.bed?String(p.bed)+'床 · ':'')+(p.name||'未命名患者');select.append(opt);});if(!ctx.deptCode||!select.options.length)status.textContent='当前科室没有可选患者。';dlg.showModal();});
+  $('btnAiHandover').addEventListener('click',()=>{cancel();clear();const ctx=state();currentDept=ctx.deptCode;select.disabled=false;select.replaceChildren();const bedCollator=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'});const patients=ctx.patients.map((p,i)=>({p,i})).sort((a,b)=>{const x=String(a.p.bed||'').trim(),y=String(b.p.bed||'').trim();if(!x||!y)return x===y?a.i-b.i:x?-1:1;return bedCollator.compare(x,y)||a.i-b.i;}).map(x=>x.p);patients.forEach(p=>{if(!p.id)return;const opt=document.createElement('option');opt.value=String(p.id);opt.textContent=(p.bed?String(p.bed)+'床 · ':'')+(p.name||'未命名患者');select.append(opt);});if(!ctx.deptCode||!select.options.length)status.textContent='当前科室没有可选患者。';rememberPatient();dlg.showModal();});
   $('aiClose').addEventListener('click',()=>dlg.close());dlg.addEventListener('close',()=>{cancel();clear();select.replaceChildren();currentDept='';$('aiLoad').disabled=false;$('aiGenerate').disabled=false;});
   let lastWidth=0;if(window.ResizeObserver)new ResizeObserver(entries=>{const width=entries[0].contentRect.width;if(width!==lastWidth){lastWidth=width;if(dlg.open)resizeDraft();}}).observe(draft);
-  select.addEventListener('change',()=>{cancel();clear();$('aiLoad').disabled=false;$('aiGenerate').disabled=false;});$('aiLoad').addEventListener('click',()=>run(false));$('aiGenerate').addEventListener('click',()=>run(true));
-  draft.addEventListener('input',()=>{resizeDraft();$('aiConfirmed').textContent='';$('aiConfirm').disabled=!draft.value.trim();});$('aiConfirm').addEventListener('click',()=>{$('aiConfirmed').textContent='已核对（仅本页；未保存、未签署）';});
+  select.addEventListener('change',()=>{cancel();clear();rememberPatient();$('aiLoad').disabled=false;$('aiGenerate').disabled=false;});$('aiLoad').addEventListener('click',()=>run(false));$('aiGenerate').addEventListener('click',()=>run(true));
+  draft.addEventListener('input',()=>{draftDirty=true;resizeDraft();$('aiConfirmed').textContent='';$('aiConfirm').disabled=!draft.value.trim();});$('aiConfirm').addEventListener('click',()=>{if(!ensureContext())return;$('aiConfirmed').textContent='已核对（仅本页；未保存、未签署）';});
 })();

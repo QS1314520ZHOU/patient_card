@@ -777,6 +777,7 @@
       if (current !== sequence) return;
       syncServerClock(patientResponse.headers.get("X-Server-Time") || patientResponse.headers.get("Date"));
       patients = Array.isArray(data) ? data : [];
+      window.dispatchEvent(new Event('patient-card-context-changed'));
       // 刷新后选中患者可能已出科
       if (activeId && !patients.some((p) => p.id === activeId)) {
         activeId = null;
@@ -795,8 +796,10 @@
 
   window.addEventListener('message', (event) => {
     if (event.data && event.data.type === 'HOSPITAL_LOGOUT') {
+      sequence++;
       deptCode = '';
       patients = [];
+      window.dispatchEvent(new Event('patient-card-context-changed'));
       beds = [];
       stopHandshake();
       showState('等待科室数据', '正在获取当前科室的在科患者…', false);
@@ -805,13 +808,14 @@
     }
     const received = extractDeptCode(event.data);
     if (received && received !== deptCode) {
-      deptCode = received;
+      sequence++;deptCode = received;patients = [];beds = [];activeId = null;
+      window.dispatchEvent(new Event('patient-card-context-changed'));
       stopHandshake();
       load();
     }
   });
 
-  window.patientCardHandoverContext = () => ({deptCode, patients: patients.map(p => ({id: p.id, name: p.name, bed: p.hisBed}))});
+  window.patientCardHandoverContext = () => ({deptCode, patients: patients.map(p => ({id: p.id, name: p.name, bed: p.hisBed, encounter: JSON.stringify([p.mrn,p.hisPid,p.admissionTime,p.icuAdmissionTime])}))});
   window.patientCardGroupContext = () => deptCode;
   window.patientCardReload = () => { groupFilter = ''; return load(); };
 
@@ -832,7 +836,15 @@
       const f = el.dataset.filter;
       if (f) {
         filter = f;
+        groupFilter = '';
+        renderGroupFilter();
         document.querySelectorAll('.chip-btn[data-f]').forEach((b) => b.classList.toggle('active', b.dataset.f === f));
+        renderGrid();
+      } else if (el.dataset.open) {
+        filter = 'all';
+        groupFilter = '';
+        document.querySelectorAll('.chip-btn[data-f]').forEach((b) => b.classList.toggle('active', b.dataset.f === 'all'));
+        renderGroupFilter();
         renderGrid();
       }
       openDrawer();

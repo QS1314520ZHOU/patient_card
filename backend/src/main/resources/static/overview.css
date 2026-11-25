@@ -388,7 +388,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid rgba(2, 132, 199
 /* 新收：卡头整块换色 + 白底胶囊（入科时间） */
 .p-card.is-new24 .p-head {
   background: var(--new-head);
-  background: linear-gradient(90deg, var(--head-bg) 0%, var(--head-bg) 45%, var(--new-head) 100%);
+  background: var(--new-head);
 }
 .p-head .pill-new {
   display: inline-flex;

@@ -110,7 +110,7 @@ body {
 /* 昨日收治（北京时间 昨日08:00 ~ 今日08:00）：卡头 蓝→青 渐变 + 白底「新收 HH:mm」胶囊 */
 .card.is-new24 .card-head {
   background: var(--new-head);
-  background: linear-gradient(90deg, var(--head-bg) 0%, var(--head-bg) 45%, var(--new-head) 100%);
+  background: var(--new-head);
 }
 .pill-new {
   display: inline-flex; align-items: center; gap: 4px;
