@@ -328,3 +328,49 @@ body {
   font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s;
 }
 .toast.show { opacity: .92; }
+
+/* OPO 占床标记：紫灰区分，信息保留完整 */
+:root { --opo: #6E5F7E; --opo-bg: #F1EDF5; --opo-bd: #C9BCD8; }
+.opo-count {
+  display: inline-block; min-width: 16px; margin-left: 5px; padding: 0 4px;
+  border-radius: 8px; background: var(--opo); color: #fff;
+  font-size: 11px; font-weight: 700; line-height: 16px; text-align: center;
+}
+.kpi-opo .lab { color: var(--opo); font-weight: 600; }
+.card.is-opo { border-color: var(--opo-bd); }
+.card.is-opo .card-head { background: var(--opo); }
+.pill-opo {
+  font-size: 11px; font-weight: 700; border-radius: 4px; padding: 1px 6px;
+  background: #fff; color: var(--opo); white-space: nowrap;
+}
+.tag.tag-opo { background: var(--opo-bg); color: var(--opo); border-color: var(--opo-bd); font-weight: 700; }
+.opo-bar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 12px;
+  padding: 7px 16px; background: var(--opo-bg); border-bottom: 1px solid var(--opo-bd);
+}
+.opo-bar-text { font-size: 13px; font-weight: 600; color: var(--opo); }
+.opo-bar-actions { margin-left: auto; display: flex; gap: 8px; }
+.opo-check {
+  flex: none; width: 18px; height: 18px; margin-right: 8px; border-radius: 4px;
+  border: 1.5px solid rgba(255,255,255,.85); background: transparent;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--opo); font-size: 13px; font-weight: 700; line-height: 1;
+}
+.opo-check.on { background: #fff; }
+.opo-check.on::after { content: "✓"; }
+.empty-card .opo-check { border-color: #B6A8C9; margin-right: 0; }
+.empty-card .opo-check.on { background: var(--opo); color: #fff; }
+.card.opo-selected { border-color: var(--opo); box-shadow: 0 0 0 2px rgba(110,95,126,.25); }
+.empty-card.opo-selected { border: 1.5px solid var(--opo); background: var(--opo-bg); color: var(--opo); }
+.empty-card.opo-selected .ghost-bed, .empty-card.opo-selected .ghost-text { color: var(--opo); }
+.opo-dialog {
+  margin: auto;
+  border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px;
+  width: min(420px, 92vw); color: var(--ink);
+}
+.opo-dialog::backdrop { background: rgba(15,23,42,.35); }
+.opo-dialog h2 { font-size: 15px; margin-bottom: 8px; }
+.opo-dialog-tip { font-size: 13px; color: var(--ink2); margin-bottom: 10px; }
+.opo-confirm-list { list-style: none; max-height: 40vh; overflow: auto; margin-bottom: 14px; }
+.opo-confirm-list li { padding: 6px 2px; border-bottom: 1px dashed #F0EFED; font-size: 13.5px; }
+.opo-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }

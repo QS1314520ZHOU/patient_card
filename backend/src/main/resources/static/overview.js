@@ -629,7 +629,7 @@
     return m && m.value !== null && m.value !== undefined ? m.value : null;
   }
 
-  const DRILLABLE = new Set(['inDept', 'ventilator', 'fallHigh', 'pressureHigh', 'newAdmissions',
+  const DRILLABLE = new Set(['inDept', 'opoOccupied', 'ventilator', 'fallHigh', 'pressureHigh', 'newAdmissions',
     'pipeHigh', 'nutritionHigh', 'vteHigh', 'fallUnassessed', 'pressureUnassessed',
     'surgery', 'transferIn', 'attention', 'transferred', 'discharged', 'died',
     'criticalPending', 'criticalCarried', 'criticalHandled']);
@@ -686,6 +686,7 @@
     if (!snap) return;
 
     const inDept = metricValue('inDept');
+    const opo = metricValue('opoOccupied');
     const beds = metricValue('openBeds');
     const occ = metricValue('occupancyPercent');
     const empties = emptyBedsOf(snap);
@@ -693,11 +694,19 @@
     const items = [
       {
         label: '在科人数',
-        value: inDept === null ? '—' : `${inDept}/${beds === null ? '—' : beds}床`,
-        em: occ === null ? '' : `(${occ}%)`,
+        value: inDept,
+        em: '人',
+        extra: `${opo ? `OPO ${opo} · ` : ''}${beds === null ? '' : `共${beds}床`}${occ === null ? '' : ` · 占用${occ}%`}`,
         key: 'inDept',
-        title: `${metric('inDept') ? metric('inDept').label : '在科人数'} · 床位占用比例`,
+        title: '在科人数不含 OPO 占床（单独计数）；床位占用含 OPO',
       },
+      ...(opo ? [{
+        label: 'OPO占床',
+        value: opo,
+        em: '人',
+        key: 'opoOccupied',
+        title: 'OPO 占床（手动标记，交班保留）',
+      }] : []),
       {
         label: '空床',
         value: empties.length ? `${empties.length}张` : '0张',
@@ -911,7 +920,7 @@
     if (fields.includes('mrn') && p.mrn) parts.push(`<b>住院号</b>${esc(p.mrn)}`);
     if (fields.includes('nurse')) parts.push(`<b>责任护士</b>${esc(p.responsibleNurse || '未分配')}`);
     if (fields.includes('doctor')) parts.push(`<b>责任医生</b>${esc(p.bedDoctor || '未分配')}`);
-    if (fields.includes('group')) parts.push(`<b>责任组</b>${esc(groupName(p.medicalGroup))}`);
+    if (fields.includes('group')) parts.push(`<b>责任组</b>${esc(p.opo ? 'OPO' : groupName(p.medicalGroup))}`);
     if (fields.includes('admission')) parts.push(`<b>入科</b>${esc(fmtShort(p.admissionTime))}`);
     if (!parts.length && p.mrn) parts.push(`<b>住院号</b>${esc(p.mrn)}`);
     return parts.join(' · ');
@@ -927,7 +936,7 @@
   function patientCard(p) {
     const el = document.createElement('div');
     const new24 = isNew24(p);
-    el.className = new24 ? 'p-card is-new24' : 'p-card';
+    el.className = 'p-card' + (new24 ? ' is-new24' : '') + (p.opo ? ' is-opo' : '');
     el.dataset.bed = p.bed || '';
     el.dataset.pid = p.id || '';
     if (state.pinnedId === p.id || state.hoverId === p.id) el.classList.add('is-active');
@@ -955,7 +964,7 @@
           <span class="p-name" title="${esc(diag)}">${esc(p.name || '—')}</span>
           <span class="p-who">${male ? '男' : '女'}${p.age != null ? p.age + '岁' : ''}</span>
         </span>
-        <span class="p-head-right">${isolationPills(p)}${daysPill}</span>
+        <span class="p-head-right">${p.opo ? '<span class="pill pill-opo">OPO</span>' : ''}${isolationPills(p)}${daysPill}</span>
       </div>
       <div class="p-body">
         <div class="p-diag" title="${esc(diag)}">${diag ? esc(diag) : '<span class="diag-label">暂无诊断记录</span>'}</div>
@@ -1021,7 +1030,7 @@
     return `
       <span class="chev"></span>
       <span class="group-name">${esc(groupName(group.groupName))}</span>
-      <span class="group-meta">负责医生：${esc(doctors)} · 在科 ${shownCount} 人</span>
+      <span class="group-meta">负责医生：${esc(doctors)} · ${group.groupName === 'OPO' ? `OPO占用 ${shownCount} 人` : `在科 ${shownCount} 人`}</span>
       <span class="group-mini">
         ${mini('呼吸机', group.ventilatorCount, 'info')}
         ${mini('跌倒高', group.fallHighCount, 'warn')}
@@ -1260,12 +1269,14 @@
       const done = state.doneTodos.has(t.key);
       el.className = 'todo-item' + (done ? ' done' : '');
       if (t.tip) el.title = t.tip;
+      const todoPatient = t.pid ? patientById(t.pid) : null;
       el.innerHTML = `
         <span class="todo-check"></span>
         <div class="todo-body">
           <div class="todo-top">
             <span class="todo-cat ${esc(t.level)}">${esc(t.cat)}</span>
             <span class="todo-bed">${esc(t.bed || '—')}床</span>
+            ${todoPatient && todoPatient.opo ? '<span class="todo-opo">OPO</span>' : ''}
           </div>
           <div class="todo-text">${esc(t.text)}</div>
         </div>`;
@@ -1347,7 +1358,7 @@
         <div class="insp-head">
           <span class="insp-bed">${esc(p.bed || '—')}床</span>
           <span class="insp-name">${esc(p.name || '—')}</span>
-          <span class="insp-who">${male ? '男' : '女'}${p.age != null ? ' ' + p.age + '岁' : ''} · ${esc(groupName(p.medicalGroup))}</span>
+          <span class="insp-who">${male ? '男' : '女'}${p.age != null ? ' ' + p.age + '岁' : ''} · ${esc(p.opo ? 'OPO' : groupName(p.medicalGroup))}</span>
         </div>
         <div class="insp-diag" title="${esc(diag)}">${diag ? esc(diag) : '暂无诊断记录'}</div>
 
@@ -1392,8 +1403,8 @@
       for (const p of patients) {
         const basis = drillBasis(metricKey, p, m);
         const tr = document.createElement('tr');
-        tr.innerHTML = `<td>${esc(p.bed || '—')}</td><td>${esc(p.name || '—')}</td>`
-          + `<td>${esc(groupName(p.medicalGroup))}</td>`
+        tr.innerHTML = `<td>${esc(p.bed || '—')}</td><td>${esc(p.name || '—')}${p.opo ? ' <span class="chip chip-opo">OPO</span>' : ''}</td>`
+          + `<td>${esc(p.opo ? 'OPO' : groupName(p.medicalGroup))}</td>`
           + `<td title="${esc(p.diagnosis || '')}">${esc(p.diagnosis || '—')}</td>`
           + `<td title="${esc(basis)}">${esc(basis)}</td>`;
         tr.style.cursor = 'pointer';
@@ -1501,9 +1512,10 @@
         const tone = CHANGE_TONE[c.kind] || 'chip-mute';
         const detail = c.detail == null ? '' : String(c.detail);
         const tr = document.createElement('tr');
+        const changePatient = patientById(c.patientId);
         tr.innerHTML = `<td>${esc(fmtShort(c.time))}</td>`
           + `<td>${esc(c.bed || '—')}</td>`
-          + `<td>${esc(c.name || '—')}</td>`
+          + `<td>${esc(c.name || '—')}${changePatient && changePatient.opo ? ' <span class="chip chip-opo">OPO</span>' : ''}</td>`
           + `<td><span class="chip ${tone}">${esc(c.label || '—')}</span></td>`
           + `<td title="${esc(detail)}">${esc(detail || '—')}</td>`;
         const p = patientById(c.patientId);
@@ -1526,7 +1538,7 @@
       `入科时间：${fmtTime(p.admissionTime)}`,
       `入科天数：${p.icuDays ?? '-'}`,
       `主要诊断：${p.diagnosis || '未记录'}`,
-      `责任组：${groupName(p.medicalGroup)} · 责任医生 ${p.bedDoctor || '未分配'} · 责任护士 ${p.responsibleNurse || '未分配'}`,
+      `责任组：${p.opo ? 'OPO' : groupName(p.medicalGroup)} · 责任医生 ${p.bedDoctor || '未分配'} · 责任护士 ${p.responsibleNurse || '未分配'}`,
     ];
     const support = [];
     if (p.ventilator) support.push(`呼吸机${p.ventMode ? `（${p.ventMode}）` : '（模式未采集）'}`);
@@ -1592,7 +1604,7 @@
     const p = detail.patient || {};
     const summary = document.createElement('div');
     summary.className = 'h-summary';
-    summary.textContent = `${p.bed || '—'}床 ${p.name || ''} · ${groupName(p.medicalGroup)}`
+    summary.textContent = `${p.bed || '—'}床 ${p.name || ''} · ${p.opo ? 'OPO' : groupName(p.medicalGroup)}`
       + ` · ${p.bedDoctor ? '医生 ' + p.bedDoctor : ''}`
       + ` · 数据截至 ${detail.asOf ? fmtTime(detail.asOf) : '—'}`;
     body.appendChild(summary);

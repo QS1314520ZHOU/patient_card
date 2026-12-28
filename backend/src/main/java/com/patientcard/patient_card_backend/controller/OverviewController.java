@@ -179,7 +179,7 @@ public class OverviewController {
                 "入科天数：" + (patient.getIcuDays() == null ? "-" : patient.getIcuDays()),
                 "主要诊断：" + blank(patient.getDiagnosis()),
                 "入科类型：" + (admissionTypes.isEmpty() ? "常规" : String.join(" + ", admissionTypes)),
-                "责任组：" + blank(patient.getMedicalGroup()),
+                "责任组：" + (Boolean.TRUE.equals(patient.getOpo()) ? "OPO" : blank(patient.getMedicalGroup())),
                 "主管医生：" + blank(patient.getBedDoctor()),
                 "责任护士：" + blank(patient.getResponsibleNurse())
         ), "confirmed"));

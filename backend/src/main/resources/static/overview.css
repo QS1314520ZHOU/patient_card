@@ -897,3 +897,13 @@ body.handover-mode .kpi-item.clickable:hover { background: transparent; }
   .group-block.collapsed .patient-grid { display: grid; }
 }
 
+
+/* OPO 占床：紫灰卡头 + 角标（只读反映，标记入口在病人卡片页） */
+.p-card.is-opo { border-color: #C9BCD8; }
+.p-card.is-opo .p-head { background: #6E5F7E; }
+.p-head .pill-opo { background: #fff; border-color: #fff; color: #6E5F7E; font-weight: 700; }
+.chip-opo { background: #F1EDF5; border-color: #C9BCD8; color: #6E5F7E; font-weight: 700; }
+.todo-opo {
+  font-size: 11px; font-weight: 700; color: #6E5F7E; background: #F1EDF5;
+  border: 1px solid #C9BCD8; border-radius: 4px; padding: 0 5px; line-height: 1.5;
+}

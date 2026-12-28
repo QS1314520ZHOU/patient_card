@@ -51,6 +51,7 @@ public class DeptOverviewService {
     private final ConfigBedRepository configBedRepository;
     private final CardDetailService cardDetailService;
     private final DepartmentGroupMappingService groupMappingService;
+    private final OpoMarkService opoMarkService;
 
     @Value("${mongo.collections.patient:patient}")
     private String patientCollection;
@@ -90,7 +91,8 @@ public class DeptOverviewService {
                                DepartmentRepository departmentRepository,
                                ConfigBedRepository configBedRepository,
                                CardDetailService cardDetailService,
-                               DepartmentGroupMappingService groupMappingService) {
+                               DepartmentGroupMappingService groupMappingService,
+                               OpoMarkService opoMarkService) {
         this.mongoTemplate = mongoTemplate;
         this.riskService = riskService;
         this.vteService = vteService;
@@ -98,6 +100,7 @@ public class DeptOverviewService {
         this.configBedRepository = configBedRepository;
         this.cardDetailService = cardDetailService;
         this.groupMappingService = groupMappingService;
+        this.opoMarkService = opoMarkService;
     }
 
     public OverviewScope resolveScope(String deptCode) {
@@ -157,6 +160,16 @@ public class DeptOverviewService {
         List<Document> docs = mongoTemplate.find(
                 new Query(Criteria.where("deptCode").is(normalized).and("status").is("admitted")),
                 Document.class, patientCollection);
+
+        // OPO 手动标记（绑患者）：仅对当前在科患者生效，离科患者的旧标记自然失效。
+        // 读取失败不拖垮快照，按无标记处理并记质量说明。
+        Set<String> opoPatientIds;
+        try {
+            opoPatientIds = opoMarkService.markedPatientIds(normalized);
+        } catch (Exception ex) {
+            opoPatientIds = Collections.emptySet();
+            qualityNotes.add("OPO 标记读取失败，本次按无标记显示");
+        }
 
         List<ConfigBed> beds = safeBeds(normalized);
         Map<String, String> bedDisplay = new HashMap<>();
@@ -247,6 +260,7 @@ public class DeptOverviewService {
             p.setAllergy(blankToNull(doc.getString("allergic")));
             p.setDiagnosis(doc.getString("clinicalDiagnosis"));
             p.setMedicalGroup(blankToNull(DepartmentGroupMappingService.displayName(doc.getString("medicalGroup"), groupAliases)));
+            p.setOpo(opoPatientIds.contains(id));
             p.setBedDoctor(blankToNull(doc.getString("bedDoctor")));
             p.setResponsibleNurse(blankToNull(doc.getString("responsibleNurse")));
             p.setAge(calcAge(doc.getDate("birthday")));
@@ -424,16 +438,22 @@ public class DeptOverviewService {
                 .filter(p -> p.getCriticalHandled() != null && p.getCriticalHandled() > 0)
                 .map(OverviewPatient::getId).collect(Collectors.toList());
 
+        // 在科人数不含 OPO，OPO 单独计数；床位占用与空床口径含 OPO（床确实占着）
+        int[] split = splitInDeptAndOpo(patients);
+        int inDeptCount = split[0];
+        int opoCount = split[1];
         List<MetricValue> metrics = new ArrayList<>();
-        metrics.add(metric("inDept", "当前在科人数", patients.size(), "人", "current", "ok", true,
-                asOfText, patients.size(), 0, "按科室在科状态去重，同一患者不重复计数"));
+        metrics.add(metric("inDept", "当前在科人数", inDeptCount, "人", "current", "ok", true,
+                asOfText, inDeptCount, 0, "按科室在科状态去重，不含 OPO 占床（单独计数）"));
+        metrics.add(metric("opoOccupied", "OPO 占床", opoCount, "人", "current", "ok", true,
+                asOfText, opoCount, 0, "医护在病人卡片页手动标记，绑患者不绑床，离科自动失效"));
         metrics.add(metric("openBeds", "床位总数", beds.size(), "张", "current",
                 beds.isEmpty() ? "unavailable" : "partial", false, asOfText,
                 beds.size(), 0, "来源 configBed 映射，无开放/停用状态；空列表时视为来源缺失"));
         Integer occupancy = beds.isEmpty() ? null : (int) Math.round(patients.size() * 100.0 / beds.size());
         metrics.add(metric("occupancyPercent", "当前占用比例", occupancy, "%", "current",
                 beds.isEmpty() ? "unavailable" : "partial", false, asOfText,
-                beds.isEmpty() ? null : patients.size(), 0, "瞬时占用比例，非国家 ICU-01 床位使用率"));
+                beds.isEmpty() ? null : patients.size(), 0, "瞬时占用比例，分子含 OPO 占床，非国家 ICU-01 床位使用率"));
         metrics.add(ventilatorAvailable
                 ? metric("ventilator", "呼吸机在用", ventilatorCount, "人", "current",
                 capturesAvailable ? "ok" : "partial", true, asOfText,
@@ -516,7 +536,10 @@ public class DeptOverviewService {
         snapshot.setEventWindowLabel(windowLabel);
 
         Map<String, List<String>> metricPatientIds = new HashMap<>();
-        metricPatientIds.put("inDept", patients.stream().map(OverviewPatient::getId).collect(Collectors.toList()));
+        metricPatientIds.put("inDept", patients.stream().filter(p -> !Boolean.TRUE.equals(p.getOpo()))
+                .map(OverviewPatient::getId).collect(Collectors.toList()));
+        metricPatientIds.put("opoOccupied", patients.stream().filter(p -> Boolean.TRUE.equals(p.getOpo()))
+                .map(OverviewPatient::getId).collect(Collectors.toList()));
         metricPatientIds.put("ventilator", ventilatorIds);
         metricPatientIds.put("fallHigh", fallHighIds);
         metricPatientIds.put("pressureHigh", pressureHighIds);
@@ -743,10 +766,23 @@ public class DeptOverviewService {
         return events;
     }
 
-    private List<GroupSummary> buildGroups(List<OverviewPatient> patients) {
+    /** 在科人数与 OPO 人数拆分：[0]=非 OPO 在科，[1]=OPO。 */
+    static int[] splitInDeptAndOpo(List<OverviewPatient> patients) {
+        int opo = 0;
+        for (OverviewPatient p : patients) {
+            if (Boolean.TRUE.equals(p.getOpo())) opo++;
+        }
+        return new int[]{patients.size() - opo, opo};
+    }
+
+    static final String OPO_GROUP = "OPO";
+
+    static List<GroupSummary> buildGroups(List<OverviewPatient> patients) {
         Map<String, List<OverviewPatient>> byGroup = new LinkedHashMap<>();
         for (OverviewPatient p : patients) {
-            String key = p.getMedicalGroup() == null ? UNGROUPED : p.getMedicalGroup();
+            // OPO 不进医疗组计数，单独成组展示（交班清单仍保留）
+            String key = Boolean.TRUE.equals(p.getOpo()) ? OPO_GROUP
+                    : p.getMedicalGroup() == null ? UNGROUPED : p.getMedicalGroup();
             byGroup.computeIfAbsent(key, k -> new ArrayList<>()).add(p);
         }
         List<GroupSummary> groups = new ArrayList<>();
@@ -763,7 +799,8 @@ public class DeptOverviewService {
             g.setPatientIds(list.stream().map(OverviewPatient::getId).collect(Collectors.toList()));
             groups.add(g);
         }
-        groups.sort(Comparator.comparing((GroupSummary g) -> UNGROUPED.equals(g.getGroupName()) ? 1 : 0)
+        groups.sort(Comparator.comparing((GroupSummary g) ->
+                        OPO_GROUP.equals(g.getGroupName()) ? 2 : UNGROUPED.equals(g.getGroupName()) ? 1 : 0)
                 .thenComparing(GroupSummary::getGroupName));
         return groups;
     }

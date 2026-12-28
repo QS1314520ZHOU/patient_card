@@ -19,6 +19,12 @@
   let drawerOpen = false;
   let handoverMode = false;
   let sequence = 0;
+  // OPO 占床标记：绑患者不绑床；presetBeds 为常用床预设（打开标记模式时预勾）
+  let opoData = { revision: 0, presetBeds: [], marks: [] };
+  let opoMode = null; // null | 'mark' | 'preset'
+  let opoChecked = new Set();
+  let opoPresetChecked = new Set();
+  let hostAccount = '';
   let refreshTimer = null;
   let handshakeTimer = null;
   let handshakeTried = 0;
@@ -259,11 +265,21 @@
     return (p.medicalGroup || '').trim() || '未分组';
   }
 
+  function isOpo(p) {
+    return (opoData.marks || []).some((m) => String(m.patientId) === String(p.id));
+  }
+  function opoPatients() { return patients.filter(isOpo); }
+  function patientBedKey(p) { return bedKey(p.bedNumber || p.hisBed || ''); }
+  function presetBedKeys() { return new Set((opoData.presetBeds || []).map(bedKey)); }
+
   function filteredPatients() {
     let list = patients.slice();
-    if (groupFilter) {
-      list = list.filter((p) => groupKey(p) === groupFilter);
+    if (groupFilter === 'OPO') {
+      list = list.filter(isOpo);
+    } else if (groupFilter) {
+      list = list.filter((p) => !isOpo(p) && groupKey(p) === groupFilter);
     }
+    if (filter === 'opo') list = list.filter(isOpo);
     if (filter === 'new') list = list.filter((p) => !!p.newAdmission);
     if (filter === 'long') list = list.filter((p) => icuDays(p) >= 14);
     if (filter === 'vent') list = list.filter((p) => p.ventilator);
@@ -293,11 +309,17 @@
     const admissionAge = now == null ? null : now - admittedAt;
     const isNew = !!p.newAdmission24h && Number.isFinite(admittedAt)
       && (now == null || (admissionAge >= 0 && admissionAge <= 24 * 3600 * 1000));
-    return `<article class="card${isNew ? ' is-new24' : ''} ${activeId === p.id ? 'active' : ''}" data-id="${esc(p.id)}" data-bed="${esc(bed)}">
+    const opo = isOpo(p);
+    const markChecked = opoMode === 'mark' && opoChecked.has(String(p.id));
+    const presetOn = opoMode === 'preset' && opoPresetChecked.has(patientBedKey(p));
+    const checkHtml = opoMode
+      ? `<span class="opo-check${(markChecked || presetOn) ? ' on' : ''}" aria-hidden="true"></span>` : '';
+    return `<article class="card${isNew ? ' is-new24' : ''}${opo ? ' is-opo' : ''}${(markChecked || presetOn) ? ' opo-selected' : ''} ${activeId === p.id ? 'active' : ''}" data-id="${esc(p.id)}" data-bed="${esc(bed)}">
       <header class="card-head">
-        <div class="bed">${esc(bed)}床</div>
+        ${checkHtml}<div class="bed">${esc(bed)}床</div>
         <div class="name">${esc(p.name || '—')}</div>
         <div class="head-right">
+          ${opo ? '<span class="pill-opo">OPO</span>' : ''}
           ${isNew
             ? `<span class="pill-new" title="昨日08:00~今日08:00 入科且未超过24小时 · ${esc(admit)}">24h新收 ${esc(admit.length > 6 ? admit.slice(6) : admit)}</span>`
             : `<span class="pill-days" title="入科 ${days} 天">入科${days}天</span>`}
@@ -313,7 +335,7 @@
         <div class="details">
           <div class="meta-line"><span>住院号 <b>${esc(mrn)}</b></span><span title="${esc(admit)}">入科 <b>${esc(admit)}</b></span></div>
           <div class="patient-diag" title="${esc(diag)}">${esc(diag)}</div>
-          <div class="who-line"><b>${esc(doctor)}</b> · ${esc(grp)}</div>
+          <div class="who-line"><b>${esc(doctor)}</b> · ${esc(opo ? 'OPO' : grp)}</div>
         </div>
       </div>
       <footer class="card-foot">${alertHtml}${softHtml}</footer>
@@ -321,7 +343,9 @@
   }
 
   function emptyHtml(n) {
-    return `<div class="empty-card">
+    const presetOn = opoMode === 'preset' && opoPresetChecked.has(bedKey(n));
+    return `<div class="empty-card${presetOn ? ' opo-selected' : ''}" data-bed="${esc(n)}">
+      ${opoMode === 'preset' ? `<span class="opo-check empty-check${presetOn ? ' on' : ''}" aria-hidden="true"></span>` : ''}
       <svg class="ghost-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
         <rect x="3" y="8" width="18" height="10" rx="2"/>
         <path d="M3 12h18M7 8V6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v2"/>
@@ -333,8 +357,8 @@
 
   /** 医疗组按 一组→二组→三组… 排序，未分组垫底（localeCompare 会按拼音把二/三排在前） */
   function compareGroup(a, b) {
-    if (a === '未分组') return 1;
-    if (b === '未分组') return -1;
+    const rank = (k) => (k === 'OPO' ? 2 : k === '未分组' ? 1 : 0);
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
     const num = (s) => {
       const m = String(s).match(/([一二三四五六七八九十]+)/);
       if (!m) return 99;
@@ -351,7 +375,7 @@
     if (!box) return;
     const counts = new Map();
     patients.forEach((p) => {
-      const k = groupKey(p);
+      const k = isOpo(p) ? 'OPO' : groupKey(p);
       counts.set(k, (counts.get(k) || 0) + 1);
     });
     const keys = [...counts.keys()].sort(compareGroup);
@@ -373,6 +397,16 @@
   }
 
   function renderGrid() {
+    if (opoMode) {
+      const rows = [
+        ...patients.map((p) => ({ key: p.bedNumber || p.hisBed || '', html: cardHtml(p) })),
+        ...emptyBedNames().map((n) => ({ key: n, html: emptyHtml(n) })),
+      ].sort((a, b) => bedSort(a.key) - bedSort(b.key));
+      grid.innerHTML = rows.length ? rows.map((r) => r.html).join('')
+        : '<div style="padding:40px;text-align:center;color:#7D7A75">当前科室无床位数据</div>';
+      bindCards();
+      return;
+    }
     // 仅无医疗组/条件筛选的「全部」才铺空床
     if (filter === 'empty' && !groupFilter) {
       const emptyAll = emptyBedNames();
@@ -634,24 +668,58 @@
       el.addEventListener('click', () => {
         const id = el.dataset.id;
         const p = patients.find((x) => x.id === id);
+        if (opoMode === 'mark') {
+          if (opoChecked.has(String(id))) opoChecked.delete(String(id));
+          else opoChecked.add(String(id));
+          el.classList.toggle('opo-selected', opoChecked.has(String(id)));
+          const check = el.querySelector('.opo-check');
+          if (check) check.classList.toggle('on', opoChecked.has(String(id)));
+          renderOpoBar();
+          return;
+        }
+        if (opoMode === 'preset') {
+          if (p) togglePresetBed(patientBedKey(p), el);
+          return;
+        }
         pick(id);
         openPatientReview(p);
       });
     });
+    if (opoMode === 'preset') {
+      grid.querySelectorAll('.empty-card').forEach((el) => {
+        el.addEventListener('click', () => togglePresetBed(bedKey(el.dataset.bed), el));
+      });
+    }
+  }
+
+  function togglePresetBed(key, el) {
+    if (!key) return;
+    if (opoPresetChecked.has(key)) opoPresetChecked.delete(key);
+    else opoPresetChecked.add(key);
+    el.classList.toggle('opo-selected', opoPresetChecked.has(key));
+    const check = el.querySelector('.opo-check');
+    if (check) check.classList.toggle('on', opoPresetChecked.has(key));
+    renderOpoBar();
   }
 
   function renderKpi() {
-    const inDept = patients.length;
+    const opoCount = opoPatients().length;
+    const inDept = patients.length - opoCount;
     const openBeds = beds.length;
     const emptyCount = emptyBedNames().length;
     const vent = patients.filter((p) => p.ventilator).length;
     const fall = patients.filter((p) => isHigh(p.fallRisk)).length;
     const press = patients.filter((p) => isHigh(p.pressureDamageRisk)).length;
     const neu = patients.filter((p) => !!p.newAdmission).length;
-    // 床位接口失败时只显示在科人数，避免出现 22/0
-    document.getElementById('kpiInDept').innerHTML = openBeds > 0
-      ? `${inDept}/${openBeds}<em>床</em>`
-      : `${inDept}<em>人</em>`;
+    // 在科不含 OPO，OPO 单独计数；空床口径不变（OPO 床为占用）
+    document.getElementById('kpiInDept').innerHTML = `${inDept}<em>人</em>`;
+    document.getElementById('kpiInDept').parentElement.title = openBeds > 0
+      ? `共 ${openBeds} 床：在科 ${inDept} 人 · OPO ${opoCount} 人 · 空床 ${emptyCount} 张`
+      : '当前在科人数（不含 OPO）';
+    document.getElementById('kpiOpo').innerHTML = `${opoCount}<em>人</em>`;
+    const countBadge = document.getElementById('opoCount');
+    countBadge.hidden = opoCount === 0;
+    countBadge.textContent = opoCount ? String(opoCount) : '';
     document.getElementById('kpiEmpty').innerHTML = openBeds > 0 ? `${emptyCount}<em>张</em>` : '—';
     document.getElementById('kpiVent').innerHTML = `${vent}<em>人</em>`;
     document.getElementById('kpiFall').innerHTML = `${fall}<em>人</em>`;
@@ -708,7 +776,7 @@
 
     const groups = {};
     patients.forEach((pt) => {
-      const k = groupKey(pt);
+      const k = isOpo(pt) ? 'OPO' : groupKey(pt);
       (groups[k] = groups[k] || []).push(pt);
     });
     const groupHtml = Object.keys(groups).sort(compareGroup).map((k) => {
@@ -719,6 +787,7 @@
       const open = openGroups.has(k);
       const items = members.map((m) => {
         const flags = [];
+        if (isOpo(m)) flags.push('<span class="tag tag-opo">OPO</span>');
         if (m.ventilator) flags.push('<span class="tag alert-vent">机</span>');
         if (m.crrt) flags.push('<span class="tag alert-crit">CRRT</span>');
         if (m.difficultAirway) flags.push('<span class="tag alert-crit">气道</span>');
@@ -761,18 +830,159 @@
     });
   }
 
+  // ================= OPO 占床标记 =================
+  function renderOpoBar() {
+    const bar = document.getElementById('opoBar');
+    bar.hidden = !opoMode;
+    document.getElementById('btnOpo').classList.toggle('on', !!opoMode);
+    if (!opoMode) return;
+    const text = document.getElementById('opoBarText');
+    const presetBtn = document.getElementById('btnOpoPreset');
+    const saveBtn = document.getElementById('btnOpoSave');
+    if (opoMode === 'mark') {
+      text.textContent = `OPO标记：已选 ${opoChecked.size} 人，核对床号姓名后保存`;
+      presetBtn.textContent = '常用床设置';
+      saveBtn.textContent = '保存标记';
+    } else {
+      text.textContent = `常用床设置：已选 ${opoPresetChecked.size} 张床，下次标记时自动预勾`;
+      presetBtn.textContent = '返回标记';
+      saveBtn.textContent = '保存常用床';
+    }
+  }
+
+  function enterOpoMode() {
+    if (!deptCode) { toast('尚未获取科室数据'); return; }
+    if (opoMode) { exitOpoMode(); return; }
+    opoMode = 'mark';
+    // 预勾 = 当前生效标记 ∪ 常用床上的当前患者，一键确认即可
+    const presetKeys = presetBedKeys();
+    opoChecked = new Set(patients
+      .filter((p) => isOpo(p) || presetKeys.has(patientBedKey(p)))
+      .map((p) => String(p.id)));
+    renderOpoBar();
+    renderGrid();
+  }
+
+  function exitOpoMode() {
+    opoMode = null;
+    opoChecked = new Set();
+    opoPresetChecked = new Set();
+    renderOpoBar();
+    renderKpi();
+    renderGroupFilter();
+    renderGrid();
+  }
+
+  function enterPresetMode() {
+    opoMode = 'preset';
+    opoPresetChecked = presetBedKeys();
+    renderOpoBar();
+    renderGrid();
+  }
+
+  function backToMarkMode() {
+    opoMode = 'mark';
+    renderOpoBar();
+    renderGrid();
+  }
+
+  function currentMarksPayload(selected) {
+    const existing = new Map((opoData.marks || []).map((m) => [String(m.patientId), m]));
+    return selected.map((p) => {
+      const old = existing.get(String(p.id)) || {};
+      return {
+        patientId: String(p.id),
+        hisPid: p.hisPid || '',
+        bed: String(p.hisBed || ''),
+        markedAt: old.markedAt || '',
+        markedBy: old.markedBy || '',
+      };
+    });
+  }
+
+  async function putOpoMarks(presetBeds, marks) {
+    const response = await fetch(`/api/opo-marks/${encodeURIComponent(deptCode)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: opoData.revision, presetBeds, marks, operator: hostAccount }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || '保存失败，请重试');
+    opoData = { revision: body.revision, presetBeds, marks };
+    // 回读一次，拿到服务端补齐的标记时间
+    try {
+      const fresh = await fetch(`/api/opo-marks/${encodeURIComponent(deptCode)}`);
+      if (fresh.ok) opoData = await fresh.json();
+    } catch (_) { /* 保存已成功，回读失败不影响 */ }
+  }
+
+  function saveOpoSelection() {
+    if (opoMode === 'preset') { savePresetBeds(); return; }
+    const selected = patients
+      .filter((p) => opoChecked.has(String(p.id)))
+      .sort((a, b) => bedSort(a.hisBed) - bedSort(b.hisBed));
+    const dialog = document.getElementById('opoConfirm');
+    document.getElementById('opoConfirmTip').textContent = selected.length
+      ? `以下 ${selected.length} 人将标记为 OPO 占床，不计入在科人数与医疗组，交班仍保留：`
+      : '当前未勾选任何患者，保存后将清除全部 OPO 标记。';
+    document.getElementById('opoConfirmList').innerHTML = selected
+      .map((p) => `<li><b>${esc(p.bedNumber || p.hisBed || '—')}床</b> ${esc(p.name || '')}</li>`).join('');
+    dialog.showModal();
+  }
+
+  async function confirmSaveMarks() {
+    const dialog = document.getElementById('opoConfirm');
+    dialog.close();
+    const selected = patients.filter((p) => opoChecked.has(String(p.id)));
+    try {
+      await putOpoMarks(opoData.presetBeds || [], currentMarksPayload(selected));
+      exitOpoMode();
+      toast(selected.length ? `已保存 OPO 标记 ${selected.length} 人` : '已清除 OPO 标记');
+    } catch (error) {
+      toast(error.message || '保存失败，请重试');
+      exitOpoMode();
+      load();
+    }
+  }
+
+  async function savePresetBeds() {
+    const presetBeds = beds
+      .filter((b) => opoPresetChecked.has(bedKey(b.showName || b.hisName)))
+      .map((b) => b.showName || b.hisName);
+    try {
+      // 保存常用床时标记保持当前生效集合（顺带清理已离科的过期标记）
+      await putOpoMarks(presetBeds, currentMarksPayload(opoPatients()));
+      const presetKeys = presetBedKeys();
+      patients.forEach((p) => {
+        if (presetKeys.has(patientBedKey(p))) opoChecked.add(String(p.id));
+      });
+      backToMarkMode();
+      toast('常用床已保存');
+    } catch (error) {
+      toast(error.message || '保存失败，请重试');
+      exitOpoMode();
+      load();
+    }
+  }
+
+
   async function load() {
     if (!deptCode) return;
     const current = ++sequence;
     const firstLoad = grid.hidden;
     if (firstLoad) showState('正在加载患者', '正在获取在科患者…', false);
     try {
-      const [bedResponse, patientResponse] = await Promise.all([
+      const [bedResponse, patientResponse, opoResponse] = await Promise.all([
         fetch(`/api/patients/config-beds/${encodeURIComponent(deptCode)}`),
         fetch(`/api/patients/dashboard/${encodeURIComponent(deptCode)}`),
+        fetch(`/api/opo-marks/${encodeURIComponent(deptCode)}`).catch(() => null),
       ]);
       if (!patientResponse.ok) throw new Error('patient request failed');
       beds = bedResponse.ok ? await bedResponse.json() : [];
+      if (opoResponse && opoResponse.ok && !opoMode) {
+        const data = await opoResponse.json().catch(() => null);
+        if (data) opoData = data;
+      }
       const data = await patientResponse.json();
       if (current !== sequence) return;
       syncServerClock(patientResponse.headers.get("X-Server-Time") || patientResponse.headers.get("Date"));
@@ -806,9 +1016,15 @@
       startHandshake();
       return;
     }
+    const account = event.data && (event.data.account || event.data.payload?.account);
+    if (account) {
+      hostAccount = typeof account === 'string' ? account
+        : String(account.name || account.userName || account.account || '');
+    }
     const received = extractDeptCode(event.data);
     if (received && received !== deptCode) {
       sequence++;deptCode = received;patients = [];beds = [];activeId = null;
+      opoData = { revision: 0, presetBeds: [], marks: [] }; opoMode = null; renderOpoBar();
       window.dispatchEvent(new Event('patient-card-context-changed'));
       stopHandshake();
       load();
@@ -825,6 +1041,20 @@
   });
   document.getElementById('btnClose').addEventListener('click', () => { closeDrawer(); toast('已收起统计栏'); });
   document.getElementById('btnRefresh').addEventListener('click', () => { load(); toast('已刷新'); });
+  document.getElementById('btnOpo').addEventListener('click', enterOpoMode);
+  document.getElementById('btnOpoSave').addEventListener('click', saveOpoSelection);
+  document.getElementById('btnOpoCancel').addEventListener('click', () => {
+    if (opoMode === 'preset') backToMarkMode();
+    else exitOpoMode();
+  });
+  document.getElementById('btnOpoPreset').addEventListener('click', () => {
+    if (opoMode === 'preset') backToMarkMode();
+    else enterPresetMode();
+  });
+  document.getElementById('btnOpoConfirmOk').addEventListener('click', confirmSaveMarks);
+  document.getElementById('btnOpoConfirmCancel').addEventListener('click', () => {
+    document.getElementById('opoConfirm').close();
+  });
   document.getElementById('btnHandover').addEventListener('click', (e) => {
     handoverMode = !handoverMode;
     e.currentTarget.classList.toggle('on', handoverMode);
@@ -868,7 +1098,7 @@
   }
   // 交班模式暂停自动刷新，避免讲解时数据跳动
   refreshTimer = setInterval(() => {
-    if (deptCode && !handoverMode) load();
+    if (deptCode && !handoverMode && !opoMode) load();
   }, REFRESH_MS);
   window.addEventListener('beforeunload', () => {
     clearInterval(refreshTimer);
