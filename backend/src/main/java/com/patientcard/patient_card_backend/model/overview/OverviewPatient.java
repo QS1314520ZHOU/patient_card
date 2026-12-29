@@ -19,7 +19,7 @@ public class OverviewPatient {
     private String tel;
     private String diagnosis;
     private String medicalGroup;
-    /** OPO 占床手动标记（绑患者）：不计入在科人数与医疗组，交班/危急值等临床清单保留 */
+    /** 其他占床手动标记（绑患者）：不计入在科人数与医疗组，交班/危急值等临床清单保留 */
     private Boolean opo;
     private String bedDoctor;
     private String responsibleNurse;

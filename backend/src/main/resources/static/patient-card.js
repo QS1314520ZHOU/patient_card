@@ -19,7 +19,7 @@
   let drawerOpen = false;
   let handoverMode = false;
   let sequence = 0;
-  // OPO 占床标记：绑患者不绑床；presetBeds 为常用床预设（打开标记模式时预勾）
+  // 其他占床标记：绑患者不绑床；presetBeds 为常用床预设（打开标记模式时预勾）
   let opoData = { revision: 0, presetBeds: [], marks: [] };
   let opoMode = null; // null | 'mark' | 'preset'
   let opoChecked = new Set();
@@ -274,7 +274,7 @@
 
   function filteredPatients() {
     let list = patients.slice();
-    if (groupFilter === 'OPO') {
+    if (groupFilter === '其他') {
       list = list.filter(isOpo);
     } else if (groupFilter) {
       list = list.filter((p) => !isOpo(p) && groupKey(p) === groupFilter);
@@ -331,7 +331,7 @@
         ${checkHtml}<div class="bed">${esc(bed)}床</div>
         <div class="name">${esc(p.name || '—')}</div>
         <div class="head-right">
-          ${opo ? '<span class="pill-opo">OPO</span>' : ''}
+          ${opo ? '<span class="pill-opo">其他</span>' : ''}
           ${isNew
             ? `<span class="pill-new" title="昨日08:00~今日08:00 入科且未超过24小时 · ${esc(admit)}">24h新收 ${esc(admit.length > 6 ? admit.slice(6) : admit)}</span>`
             : `<span class="pill-days" title="入科 ${days} 天">入科${days}天</span>`}
@@ -348,7 +348,7 @@
           <div class="meta-line"><span>住院号 <b>${esc(mrn)}</b></span><span title="${esc(admit)}">入科 <b>${esc(admit)}</b></span></div>
           ${bodyStats ? `<div class="body-stats">${bodyStats}</div>` : ''}
           <div class="patient-diag" title="${esc(diag)}">${esc(diag)}</div>
-          <div class="who-line"><b>${esc(doctor)}</b> · ${esc(opo ? 'OPO' : grp)}</div>
+          <div class="who-line"><b>${esc(doctor)}</b> · ${esc(opo ? '其他' : grp)}</div>
         </div>
       </div>
       <footer class="card-foot">${alertHtml}${softHtml}</footer>
@@ -370,7 +370,7 @@
 
   /** 医疗组按 一组→二组→三组… 排序，未分组垫底（localeCompare 会按拼音把二/三排在前） */
   function compareGroup(a, b) {
-    const rank = (k) => (k === 'OPO' ? 2 : k === '未分组' ? 1 : 0);
+    const rank = (k) => (k === '其他' ? 2 : k === '未分组' ? 1 : 0);
     if (rank(a) !== rank(b)) return rank(a) - rank(b);
     const num = (s) => {
       const m = String(s).match(/([一二三四五六七八九十]+)/);
@@ -388,7 +388,7 @@
     if (!box) return;
     const counts = new Map();
     patients.forEach((p) => {
-      const k = isOpo(p) ? 'OPO' : groupKey(p);
+      const k = isOpo(p) ? '其他' : groupKey(p);
       counts.set(k, (counts.get(k) || 0) + 1);
     });
     const keys = [...counts.keys()].sort(compareGroup);
@@ -724,11 +724,11 @@
     const fall = patients.filter((p) => isHigh(p.fallRisk)).length;
     const press = patients.filter((p) => isHigh(p.pressureDamageRisk)).length;
     const neu = patients.filter((p) => !!p.newAdmission).length;
-    // 在科不含 OPO，OPO 单独计数；空床口径不变（OPO 床为占用）
+    // 在科不含其他，其他单独计数；空床口径不变（OPO 床为占用）
     document.getElementById('kpiInDept').innerHTML = `${inDept}<em>人</em>`;
     document.getElementById('kpiInDept').parentElement.title = openBeds > 0
-      ? `共 ${openBeds} 床：在科 ${inDept} 人 · OPO ${opoCount} 人 · 空床 ${emptyCount} 张`
-      : '当前在科人数（不含 OPO）';
+      ? `共 ${openBeds} 床：在科 ${inDept} 人 · 其他 ${opoCount} 人 · 空床 ${emptyCount} 张`
+      : '当前在科人数（不含其他）';
     document.getElementById('kpiOpo').innerHTML = `${opoCount}<em>人</em>`;
     const countBadge = document.getElementById('opoCount');
     countBadge.hidden = opoCount === 0;
@@ -789,7 +789,7 @@
 
     const groups = {};
     patients.forEach((pt) => {
-      const k = isOpo(pt) ? 'OPO' : groupKey(pt);
+      const k = isOpo(pt) ? '其他' : groupKey(pt);
       (groups[k] = groups[k] || []).push(pt);
     });
     const groupHtml = Object.keys(groups).sort(compareGroup).map((k) => {
@@ -800,7 +800,7 @@
       const open = openGroups.has(k);
       const items = members.map((m) => {
         const flags = [];
-        if (isOpo(m)) flags.push('<span class="tag tag-opo">OPO</span>');
+        if (isOpo(m)) flags.push('<span class="tag tag-opo">其他</span>');
         if (m.ventilator) flags.push('<span class="tag alert-vent">机</span>');
         if (m.crrt) flags.push('<span class="tag alert-crit">CRRT</span>');
         if (m.difficultAirway) flags.push('<span class="tag alert-crit">气道</span>');
@@ -843,7 +843,7 @@
     });
   }
 
-  // ================= OPO 占床标记 =================
+  // ================= 其他占床标记 =================
   function renderOpoBar() {
     const bar = document.getElementById('opoBar');
     bar.hidden = !opoMode;
@@ -853,7 +853,7 @@
     const presetBtn = document.getElementById('btnOpoPreset');
     const saveBtn = document.getElementById('btnOpoSave');
     if (opoMode === 'mark') {
-      text.textContent = `OPO标记：已选 ${opoChecked.size} 人，核对床号姓名后保存`;
+      text.textContent = `其他标记：已选 ${opoChecked.size} 人，核对床号姓名后保存`;
       presetBtn.textContent = '常用床设置';
       saveBtn.textContent = '保存标记';
     } else {
@@ -936,8 +936,8 @@
       .sort((a, b) => bedSort(a.hisBed) - bedSort(b.hisBed));
     const dialog = document.getElementById('opoConfirm');
     document.getElementById('opoConfirmTip').textContent = selected.length
-      ? `以下 ${selected.length} 人将标记为 OPO 占床，不计入在科人数与医疗组，交班仍保留：`
-      : '当前未勾选任何患者，保存后将清除全部 OPO 标记。';
+      ? `以下 ${selected.length} 人将标记为 其他占床，不计入在科人数与医疗组，交班仍保留：`
+      : '当前未勾选任何患者，保存后将清除全部 其他标记。';
     document.getElementById('opoConfirmList').innerHTML = selected
       .map((p) => `<li><b>${esc(p.bedNumber || p.hisBed || '—')}床</b> ${esc(p.name || '')}</li>`).join('');
     dialog.showModal();
@@ -950,7 +950,7 @@
     try {
       await putOpoMarks(opoData.presetBeds || [], currentMarksPayload(selected));
       exitOpoMode();
-      toast(selected.length ? `已保存 OPO 标记 ${selected.length} 人` : '已清除 OPO 标记');
+      toast(selected.length ? `已保存 其他标记 ${selected.length} 人` : '已清除 其他标记');
     } catch (error) {
       toast(error.message || '保存失败，请重试');
       exitOpoMode();

@@ -335,7 +335,7 @@ body {
 }
 .toast.show { opacity: .92; }
 
-/* OPO 占床标记：紫灰区分，信息保留完整 */
+/* 其他占床标记：紫灰区分，信息保留完整 */
 :root { --opo: #6E5F7E; --opo-bg: #F1EDF5; --opo-bd: #C9BCD8; }
 .opo-count {
   display: inline-block; min-width: 16px; margin-left: 5px; padding: 0 4px;

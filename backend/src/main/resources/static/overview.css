@@ -901,7 +901,7 @@ body.handover-mode .kpi-item.clickable:hover { background: transparent; }
 }
 
 
-/* OPO 占床：紫灰卡头 + 角标（只读反映，标记入口在病人卡片页） */
+/* 其他占床：紫灰卡头 + 角标（只读反映，标记入口在病人卡片页） */
 .p-card.is-opo { border-color: #C9BCD8; }
 .p-card.is-opo .p-head { background: #6E5F7E; }
 .p-head .pill-opo { background: #fff; border-color: #fff; color: #6E5F7E; font-weight: 700; }

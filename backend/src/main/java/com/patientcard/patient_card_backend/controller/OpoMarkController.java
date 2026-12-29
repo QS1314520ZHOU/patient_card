@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.*;
 
 /**
- * OPO 占床标记接口：病人卡片页读写，科室大屏只经快照只读反映。
+ * 其他占床标记接口：病人卡片页读写，科室大屏只经快照只读反映。
  * 日常操作不设口令；保存带 revision 乐观锁，冲突返回 409 由前端提示重开。
  */
 @RestController

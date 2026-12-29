@@ -100,7 +100,7 @@ class OpoMarkServiceTest {
         assertEquals("一组", groups.get(0).getGroupName());
         assertEquals(1, groups.get(0).getCount());
         assertEquals("未分组", groups.get(1).getGroupName());
-        assertEquals("OPO", groups.get(2).getGroupName());
+        assertEquals("其他", groups.get(2).getGroupName());
         assertEquals(List.of("b"), groups.get(2).getPatientIds());
     }
 

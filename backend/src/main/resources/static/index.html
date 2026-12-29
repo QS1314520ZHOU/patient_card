@@ -18,7 +18,7 @@
         <button class="btn" type="button" id="btnHandover" title="交班模式：停止自动滚动，固定床位顺序便于讲解">交班模式</button>
         <button class="btn" type="button" id="btnAiHandover">AI交班</button>
         <button class="btn" type="button" id="btnGroupSettings" title="配置当前科室的医疗组显示名称">组别配置</button>
-        <button class="btn" type="button" id="btnOpo" title="标记 OPO 占床（预设常用床一键确认）">OPO标记<span class="opo-count" id="opoCount" hidden></span></button>
+        <button class="btn" type="button" id="btnOpo" title="标记其他占床（预设常用床一键确认）">其他标记<span class="opo-count" id="opoCount" hidden></span></button>
         <button class="btn" type="button" id="btnTheme" title="配置卡片颜色标识（实时预览，所有大屏统一）">配色</button>
         <button class="btn primary" type="button" id="btnRefresh">刷新</button>
       </div>
@@ -26,7 +26,7 @@
 
     <section class="kpi" id="kpiStrip" aria-label="核心统计">
       <div class="kpi-item" role="button" tabindex="0" data-open="1"><span class="lab">在科</span><span class="val" id="kpiInDept">—</span></div>
-      <div class="kpi-item kpi-opo" role="button" tabindex="0" data-filter="opo" title="OPO 占床（手动标记）"><span class="lab">OPO</span><span class="val" id="kpiOpo">—</span></div>
+      <div class="kpi-item kpi-opo" role="button" tabindex="0" data-filter="opo" title="其他占床（手动标记）"><span class="lab">其他</span><span class="val" id="kpiOpo">—</span></div>
       <div class="kpi-item" role="button" tabindex="0" data-filter="empty"><span class="lab">空床</span><span class="val" id="kpiEmpty">—</span></div>
       <div class="kpi-item" role="button" tabindex="0" data-filter="vent"><span class="lab">呼吸机</span><span class="val" id="kpiVent">—</span></div>
       <div class="kpi-item" role="button" tabindex="0" data-filter="fall"><span class="lab">跌倒高</span><span class="val" id="kpiFall">—</span></div>
@@ -89,7 +89,7 @@
     </div>
   </dialog>
   <dialog id="opoConfirm" class="opo-dialog" aria-labelledby="opoConfirmTitle">
-    <h2 id="opoConfirmTitle">确认 OPO 标记</h2>
+    <h2 id="opoConfirmTitle">确认其他标记</h2>
     <p class="opo-dialog-tip" id="opoConfirmTip"></p>
     <ul class="opo-confirm-list" id="opoConfirmList"></ul>
     <div class="opo-dialog-actions">
@@ -99,7 +99,7 @@
   </dialog>
   <link rel="stylesheet" href="handover.css?v=13">
   <link rel="stylesheet" href="group-settings.css?v=1">
-  <script src="patient-card.js?v=8"></script>
+  <script src="patient-card.js?v=9"></script>
   <script src="group-settings.js?v=1"></script>
   <script src="handover.js?v=16"></script>
   <script src="overview-theme.js?v=7"></script>

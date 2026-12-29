@@ -12,7 +12,7 @@ import java.time.Instant;
 import java.util.*;
 
 /**
- * OPO 占床手动标记。OPO 人员科室与床位均为重症医学科，数据上与 ICU 患者无法区分，
+ * 其他占床手动标记。其他人员科室与床位均为重症医学科，数据上与 ICU 患者无法区分，
  * 由医护在病人卡片页手动标记。标记绑患者（patientId）不绑床：患者离科后标记自然失效，
  * 新患者住进同一张床不会被误标；presetBeds 只是常用床预设，打开标记模式时预勾当前患者。
  * 标记存自有集合，不改 patient 原始记录。日常操作，不设口令，记录操作人与时间。
@@ -62,12 +62,12 @@ public class OpoMarkService {
 
     public static List<String> validatePresetBeds(List<String> input) {
         if (input == null) return new ArrayList<>();
-        if (input.size() > MAX_PRESET_BEDS) throw new IllegalArgumentException("OPO 常用床最多" + MAX_PRESET_BEDS + "张");
+        if (input.size() > MAX_PRESET_BEDS) throw new IllegalArgumentException("其他常用床最多" + MAX_PRESET_BEDS + "张");
         List<String> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (String raw : input) {
             String bed = raw == null ? "" : raw.trim();
-            if (bed.isEmpty() || bed.length() > 32) throw new IllegalArgumentException("OPO 常用床床号无效");
+            if (bed.isEmpty() || bed.length() > 32) throw new IllegalArgumentException("其他常用床床号无效");
             if (seen.add(bed)) result.add(bed);
         }
         return result;
@@ -79,20 +79,20 @@ public class OpoMarkService {
      */
     public static List<Document> validateMarks(List<Map<String, String>> input, String operator) {
         if (input == null) return new ArrayList<>();
-        if (input.size() > MAX_MARKS) throw new IllegalArgumentException("OPO 标记最多" + MAX_MARKS + "条");
+        if (input.size() > MAX_MARKS) throw new IllegalArgumentException("其他标记最多" + MAX_MARKS + "条");
         String op = operator == null ? "" : operator.trim();
         if (op.length() > 64) throw new IllegalArgumentException("操作人名称过长");
         List<Document> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Map<String, String> row : input) {
-            if (row == null) throw new IllegalArgumentException("OPO 标记行无效");
+            if (row == null) throw new IllegalArgumentException("其他标记行无效");
             String patientId = trim(row.get("patientId"));
             String hisPid = trim(row.get("hisPid"));
             String bed = trim(row.get("bed"));
             String markedBy = trim(row.get("markedBy"));
-            if (patientId.isEmpty() || patientId.length() > 128) throw new IllegalArgumentException("OPO 标记患者无效");
+            if (patientId.isEmpty() || patientId.length() > 128) throw new IllegalArgumentException("其他标记患者无效");
             if (hisPid.length() > 128 || bed.length() > 32 || markedBy.length() > 64)
-                throw new IllegalArgumentException("OPO 标记内容过长");
+                throw new IllegalArgumentException("其他标记内容过长");
             if (!seen.add(patientId)) continue;
             result.add(new Document("patientId", patientId)
                     .append("hisPid", hisPid.isEmpty() ? null : hisPid)
@@ -130,14 +130,14 @@ public class OpoMarkService {
                 mongo.insert(new Document("_id", id).append("revision", 1L)
                         .append("presetBeds", beds).append("marks", rows), COLLECTION);
             } catch (DuplicateKeyException e) {
-                throw new ConcurrentModificationException("OPO 标记已被其他人修改，请重新打开后再保存");
+                throw new ConcurrentModificationException("其他标记已被其他人修改，请重新打开后再保存");
             }
             return 1L;
         }
         Query q = Query.query(Criteria.where("_id").is(id).and("revision").is(revision));
         long matched = mongo.updateFirst(q, new Update()
                 .set("presetBeds", beds).set("marks", rows).inc("revision", 1), COLLECTION).getMatchedCount();
-        if (matched == 0) throw new ConcurrentModificationException("OPO 标记已被其他人修改，请重新打开后再保存");
+        if (matched == 0) throw new ConcurrentModificationException("其他标记已被其他人修改，请重新打开后再保存");
         return revision + 1;
     }
 }

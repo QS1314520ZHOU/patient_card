@@ -168,7 +168,7 @@ public class DeptOverviewService {
             opoPatientIds = opoMarkService.markedPatientIds(normalized);
         } catch (Exception ex) {
             opoPatientIds = Collections.emptySet();
-            qualityNotes.add("OPO 标记读取失败，本次按无标记显示");
+            qualityNotes.add("其他标记读取失败，本次按无标记显示");
         }
 
         List<ConfigBed> beds = safeBeds(normalized);
@@ -438,14 +438,14 @@ public class DeptOverviewService {
                 .filter(p -> p.getCriticalHandled() != null && p.getCriticalHandled() > 0)
                 .map(OverviewPatient::getId).collect(Collectors.toList());
 
-        // 在科人数不含 OPO，OPO 单独计数；床位占用与空床口径含 OPO（床确实占着）
+        // 在科人数不含其他，其他单独计数；床位占用与空床口径含其他（床确实占着）
         int[] split = splitInDeptAndOpo(patients);
         int inDeptCount = split[0];
         int opoCount = split[1];
         List<MetricValue> metrics = new ArrayList<>();
         metrics.add(metric("inDept", "当前在科人数", inDeptCount, "人", "current", "ok", true,
-                asOfText, inDeptCount, 0, "按科室在科状态去重，不含 OPO 占床（单独计数）"));
-        metrics.add(metric("opoOccupied", "OPO 占床", opoCount, "人", "current", "ok", true,
+                asOfText, inDeptCount, 0, "按科室在科状态去重，不含 其他占床（单独计数）"));
+        metrics.add(metric("opoOccupied", "其他占床", opoCount, "人", "current", "ok", true,
                 asOfText, opoCount, 0, "医护在病人卡片页手动标记，绑患者不绑床，离科自动失效"));
         metrics.add(metric("openBeds", "床位总数", beds.size(), "张", "current",
                 beds.isEmpty() ? "unavailable" : "partial", false, asOfText,
@@ -453,7 +453,7 @@ public class DeptOverviewService {
         Integer occupancy = beds.isEmpty() ? null : (int) Math.round(patients.size() * 100.0 / beds.size());
         metrics.add(metric("occupancyPercent", "当前占用比例", occupancy, "%", "current",
                 beds.isEmpty() ? "unavailable" : "partial", false, asOfText,
-                beds.isEmpty() ? null : patients.size(), 0, "瞬时占用比例，分子含 OPO 占床，非国家 ICU-01 床位使用率"));
+                beds.isEmpty() ? null : patients.size(), 0, "瞬时占用比例，分子含 其他占床，非国家 ICU-01 床位使用率"));
         metrics.add(ventilatorAvailable
                 ? metric("ventilator", "呼吸机在用", ventilatorCount, "人", "current",
                 capturesAvailable ? "ok" : "partial", true, asOfText,
@@ -766,7 +766,7 @@ public class DeptOverviewService {
         return events;
     }
 
-    /** 在科人数与 OPO 人数拆分：[0]=非 OPO 在科，[1]=OPO。 */
+    /** 在科人数与 其他人数拆分：[0]=非其他 在科，[1]=OPO。 */
     static int[] splitInDeptAndOpo(List<OverviewPatient> patients) {
         int opo = 0;
         for (OverviewPatient p : patients) {
@@ -775,7 +775,7 @@ public class DeptOverviewService {
         return new int[]{patients.size() - opo, opo};
     }
 
-    static final String OPO_GROUP = "OPO";
+    static final String OPO_GROUP = "其他";
 
     static List<GroupSummary> buildGroups(List<OverviewPatient> patients) {
         Map<String, List<OverviewPatient>> byGroup = new LinkedHashMap<>();
