@@ -11,6 +11,9 @@ import java.util.Map;
 public class HandoverConfig {
     private boolean enabled = false;
     private String shiftStart="08:00",shiftEnd="08:00";
+    private long cacheTtlMinutes=720;
+    public long getCacheTtlMinutes(){return cacheTtlMinutes;}
+    public void setCacheTtlMinutes(long v){cacheTtlMinutes=v<1?1:v;}
     public String getShiftStart(){return shiftStart;}
     public String getShiftEnd(){return shiftEnd;}
     public void setShiftStart(String v){java.time.LocalTime.parse(v);shiftStart=v;}

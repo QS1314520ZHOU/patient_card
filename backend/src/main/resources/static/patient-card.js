@@ -303,6 +303,18 @@
     const doctor = (p.bedDoctor || '').trim() || '未分配';
     const grp = groupKey(p);
     const bed = p.bedNumber || p.hisBed || '—';
+    const validMeasure = (raw, min, max) => {
+      if (raw == null || String(raw).trim() === '') return null;
+      const n = Number(String(raw).trim().replace(/\s*(cm|厘米|kg|公斤)$/i, ''));
+      return Number.isFinite(n) && n >= min && n <= max ? n : null;
+    };
+    const height = validMeasure(p.height, 30, 250);
+    const weight = validMeasure(p.weight, 1, 500);
+    const bodyStats = [
+      height == null ? '' : `身高 <b>${height}</b> cm`,
+      weight == null ? '' : `体重 <b>${weight}</b> kg`,
+      height == null || weight == null ? '' : `BMI <b>${(weight / ((height / 100) ** 2)).toFixed(1)}</b>`
+    ].filter(Boolean).join('<span class="body-stat-sep">·</span>');
     // 卡头配色标识：北京时间 昨日08:00 ~ 今日08:00 入科（与 KPI「新收」实时口径无关）
     const admittedAt = hospitalDate(p.icuAdmissionTime || p.admissionTime)?.getTime();
     const now = serverNow();
@@ -314,7 +326,7 @@
     const presetOn = opoMode === 'preset' && opoPresetChecked.has(patientBedKey(p));
     const checkHtml = opoMode
       ? `<span class="opo-check${(markChecked || presetOn) ? ' on' : ''}" aria-hidden="true"></span>` : '';
-    return `<article class="card${isNew ? ' is-new24' : ''}${opo ? ' is-opo' : ''}${(markChecked || presetOn) ? ' opo-selected' : ''} ${activeId === p.id ? 'active' : ''}" data-id="${esc(p.id)}" data-bed="${esc(bed)}">
+    return `<article class="card${p.newAdmission ? ' is-new-day' : ''}${isNew ? ' is-new24' : ''}${opo ? ' is-opo' : ''}${(markChecked || presetOn) ? ' opo-selected' : ''} ${activeId === p.id ? 'active' : ''}" data-id="${esc(p.id)}" data-bed="${esc(bed)}">
       <header class="card-head">
         ${checkHtml}<div class="bed">${esc(bed)}床</div>
         <div class="name">${esc(p.name || '—')}</div>
@@ -334,6 +346,7 @@
         </div>
         <div class="details">
           <div class="meta-line"><span>住院号 <b>${esc(mrn)}</b></span><span title="${esc(admit)}">入科 <b>${esc(admit)}</b></span></div>
+          ${bodyStats ? `<div class="body-stats">${bodyStats}</div>` : ''}
           <div class="patient-diag" title="${esc(diag)}">${esc(diag)}</div>
           <div class="who-line"><b>${esc(doctor)}</b> · ${esc(opo ? 'OPO' : grp)}</div>
         </div>

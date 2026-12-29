@@ -4,6 +4,7 @@ import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import javax.servlet.http.HttpServletRequest;
 import java.net.URI;
+import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
 
@@ -11,19 +12,44 @@ import java.util.concurrent.Semaphore;
 @RestController
 @RequestMapping("/api/handover")
 public class HandoverController {
- private final HandoverData data;private final HandoverAi ai;private final HandoverTrendService trends;private final Semaphore slots=new Semaphore(3);
- public HandoverController(HandoverData data,HandoverAi ai,HandoverTrendService trends){this.data=data;this.ai=ai;this.trends=trends;}
+ private final HandoverData data;private final HandoverAi ai;private final HandoverTrendService trends;private final HandoverStore store;private final Semaphore slots=new Semaphore(3);
+ public HandoverController(HandoverData data,HandoverAi ai,HandoverTrendService trends,HandoverStore store){this.data=data;this.ai=ai;this.trends=trends;this.store=store;}
  @GetMapping("/snapshot") public ResponseEntity<?> snapshot(@RequestParam String dept,@RequestParam String patient,HttpServletRequest req){
   if(!sameOrigin(req))return response(403,Map.of("error","不允许跨站访问"));
   if(!slots.tryAcquire())return response(429,Map.of("error","交班请求较多，请稍后再试"));
   try {return response(200,data.load(dept,patient));}catch(IllegalArgumentException|IllegalStateException e){return response(400,Map.of("error",safeMessage(e)));}catch(Exception e){return response(500,Map.of("error","读取失败，请核对院内服务"));}finally{slots.release();}
  }
- @PostMapping("/generate") public ResponseEntity<?> generate(@RequestParam String dept,@RequestParam String patient,HttpServletRequest req){
+ @PostMapping("/generate") public ResponseEntity<?> generate(@RequestParam String dept,@RequestParam String patient,@RequestParam(value="refresh",required=false)Boolean refresh,HttpServletRequest req){
   if(!sameOrigin(req))return response(403,Map.of("error","不允许跨站访问"));
   if(!slots.tryAcquire())return response(429,Map.of("error","交班请求较多，请稍后再试"));
-  try {HandoverData.Snapshot s=data.load(dept,patient);HandoverAi.Result r=ai.generate(s);data.verify(dept,s);return response(200,r);}
+  try {
+   HandoverData.Snapshot s=data.load(dept,patient);
+   String key=HandoverStore.cacheKey(dept,patient,s.from,s.to,s.mrn,s.hisPid);
+   if(!Boolean.TRUE.equals(refresh)&&key!=null){
+    HandoverAi.Result cached=store.load(key);
+    if(cached!=null){data.verify(dept,s);return response(200,cached);}
+   }
+   HandoverAi.Result r=ai.generate(s);data.verify(dept,s);
+   if(key!=null)store.save(key,r,s.mrn,s.hisPid,s.patientId,dept);
+   return response(200,r);
+  }
   catch(IllegalArgumentException|IllegalStateException e){return response(400,Map.of("error",safeMessage(e)));}catch(Exception e){return response(500,Map.of("error","生成失败，请核对院内服务"));}finally{slots.release();}
  }
+ @PostMapping("/reviewed") public ResponseEntity<?> saveReviewed(@RequestParam String dept,@RequestParam String patient,@RequestBody ReviewedBody body,HttpServletRequest req){
+  if(!sameOrigin(req))return response(403,Map.of("error","不允许跨站访问"));
+  if(body==null||body.sections==null||body.sections.isEmpty())return response(400,Map.of("error","核对稿内容为空"));
+  if(!slots.tryAcquire())return response(429,Map.of("error","交班请求较多，请稍后再试"));
+  try {
+   HandoverData.Snapshot s=data.load(dept,patient);
+   String key=HandoverStore.cacheKey(dept,patient,s.from,s.to,s.mrn,s.hisPid);
+   if(key==null)return response(400,Map.of("error","缺少住院号，无法保存核对稿"));
+   boolean ok=store.saveReviewed(key,body.sections,body.draft,s.mrn,s.hisPid,s.patientId,dept,s.from,s.to,s.asOf);
+   if(!ok)return response(500,Map.of("error","核对稿保存失败，请稍后重试"));
+   return response(200,Map.of("saved",true,"reviewedAt",Instant.now().toString()));
+  }
+  catch(IllegalArgumentException|IllegalStateException e){return response(400,Map.of("error",safeMessage(e)));}catch(Exception e){return response(500,Map.of("error","核对稿保存失败，请稍后重试"));}finally{slots.release();}
+ }
+ public static class ReviewedBody {public Map<String,String> sections;public String draft;}
  @PostMapping("/trends") public ResponseEntity<?> trends(@RequestParam String dept,@RequestParam String patient,HttpServletRequest req){
   if(!sameOrigin(req))return response(403,Map.of("error","不允许跨站访问"));
   if(!slots.tryAcquire())return response(429,Map.of("error","交班请求较多，请稍后再试"));

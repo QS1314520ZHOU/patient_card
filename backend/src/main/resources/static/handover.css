@@ -138,5 +138,81 @@
 .ai-view-tabs{margin:18px 0 8px}.ai-view-tabs button[aria-pressed="true"]{background:#2467d6;color:white;border-color:#2467d6}.raw-section{margin-top:14px}.raw-section h3{font-size:16px;margin-bottom:6px}.raw-section h3 small{font-size:12px;font-weight:400;color:#65748c}.raw-group{border-bottom:1px solid #e1eaf5;padding:9px 0;font-size:13px}.raw-group summary{cursor:pointer;color:#315b80;font-weight:600}.raw-row{display:grid;grid-template-columns:150px 1fr 200px 85px;gap:8px;padding:8px;border-top:1px solid #edf2f8;overflow-wrap:anywhere}.raw-row small{color:#65748c}.raw-row a{color:#2467d6}.morning-card{padding:12px 14px;margin:10px 0;border:1px solid #dce8f5;border-radius:8px;background:#fafdff}.morning-card h4{margin:0 0 7px;color:#24558e;font-size:14px}.morning-row{display:grid;grid-template-columns:90px 1fr;gap:10px;margin:6px 0;font-size:14px}.morning-row strong{font-size:12px;color:#65748c}.morning-card p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;margin:0;font-size:14px}.morning-missing{color:#876322;font-size:13px;line-height:1.6}.ai-layout [hidden]{display:none!important}#aiSourcePanel>summary{font-size:14px} .raw-group[open] summary{margin-bottom:7px}@media(max-width:700px){.raw-row{grid-template-columns:1fr 1fr}.morning-row{grid-template-columns:1fr;gap:3px}}
 
 .morning-refs a{display:inline-block;font-size:12px;color:#2467d6;margin-right:10px}
+.evidence-hover{
+  text-decoration:underline;
+  text-decoration-style:solid;
+  text-decoration-thickness:1.5px;
+  text-decoration-color:#0f7a8a;
+  text-underline-offset:3px;
+  cursor:help;
+  background:linear-gradient(to top,rgba(15,122,138,.14) 0,rgba(15,122,138,.14) 2px,transparent 2px);
+  border-left:2px solid rgba(15,122,138,.35);
+  padding-left:2px;
+}
+.evidence-hover:focus-visible{outline:2px solid #0f7a8a;outline-offset:2px}
+.evidence-missing{color:#9a5b12;text-decoration:underline dotted #c47b1a;text-underline-offset:3px;cursor:help}
+.morning-refs,.isbar-section>div{display:none!important}
 
-.ai-layout.morning-layout{grid-template-columns:1fr}#aiBrief{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px}#aiBrief .morning-card{margin:0}#aiBrief .morning-missing{grid-column:1/-1;margin:0}#aiBrief>button{justify-self:start}.morning-refs{font-size:12px;color:#876322}@media(max-width:700px){#aiBrief{grid-template-columns:1fr}}
+.ai-layout.morning-layout{grid-template-columns:minmax(0,3fr) minmax(220px,1fr);gap:12px;align-items:start}
+.ai-layout.morning-layout .ai-brief-pane{min-width:0}
+.ai-layout.morning-layout .ai-source-pane{min-width:0}
+#aiBrief{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;max-height:min(48vh,480px);overflow:auto;padding-right:4px;align-items:stretch}
+#aiBrief .morning-card{margin:0;padding:8px 10px;display:flex;flex-direction:column}
+#aiBrief .morning-card h4{margin:0 0 4px;font-size:13px}
+#aiBrief .morning-row{grid-template-columns:72px 1fr;gap:6px;margin:4px 0;font-size:13px;line-height:1.45}
+#aiBrief .morning-row strong{font-size:11px}
+#aiBrief .morning-card p{font-size:13px;line-height:1.45}
+#aiBrief .morning-missing{grid-column:1/-1;margin:0;font-size:12px}
+#aiBrief>button{justify-self:start;padding:5px 10px;font-size:13px}
+.morning-refs{font-size:12px;color:#876322}
+#aiSourcePanel{border:1px solid #e1e7ef;border-radius:8px;background:#fafdff;position:sticky;top:0}
+#aiSourcePanel>summary{cursor:pointer;font-size:13px;font-weight:600;color:#315b80;padding:6px 8px;min-height:28px}
+#aiSourcePanel .ai-tip{padding:0 8px 4px;font-size:12px}
+#aiSourcePanel .ai-timeline{max-height:min(42vh,420px);overflow:auto;margin:0 8px 8px;padding:0}
+.ai-timeline-entry{padding:6px 8px;font-size:12px;line-height:1.4}
+.ai-timeline-entry-head{gap:6px}
+.ai-timeline-group{padding-bottom:8px}
+.raw-section{margin-top:8px;border:1px solid #e1e7ef;border-radius:8px;background:#fafdff;padding:6px 10px}
+.raw-section-title{cursor:pointer;font-size:14px;font-weight:600;color:#315b80;min-height:28px}
+.raw-section .ai-tip{font-size:12px;margin:4px 0}
+.raw-section[open] .raw-section-title{margin-bottom:4px}
+.raw-group{border-bottom:1px solid #e1eaf5;padding:6px 0;font-size:13px}
+.raw-group summary{cursor:pointer;color:#315b80;font-weight:600;min-height:28px}
+.raw-row{display:grid;grid-template-columns:120px 1fr 180px;gap:8px;padding:5px 6px;border-top:1px solid #edf2f8;overflow-wrap:anywhere;font-size:12px}
+.raw-row small{color:#65748c}
+.raw-more{font-size:12px;color:#65748c;padding:4px 0}
+.isbar-section{margin:6px 0;padding:8px}
+.ai-layout .isbar-section textarea{min-height:64px}
+.evidence-hint{margin:4px 0 0;color:#315b80}
+.ai-view-tabs{gap:8px}
+#aiSaveReviewed,#aiRefresh{font-size:13px;padding:7px 10px}
+
+/* Custom evidence popover: instant, scrollable, multi-source, keyboard reachable. */
+.evidence-pop{
+  position:absolute;z-index:1000;max-height:min(42vh,320px);overflow:auto;
+  background:#fff;border:1px solid #b7c9de;border-radius:10px;
+  box-shadow:0 10px 28px rgba(21,42,73,.18);padding:10px 12px;
+  font-size:13px;line-height:1.45;color:#24364a;
+}
+.evidence-pop[hidden]{display:none!important}
+.ev-pop-head{font-weight:700;color:#0f5f6a;margin-bottom:6px;font-size:13px}
+.ev-pop-item{padding:4px 0}
+.ev-pop-meta{font-weight:600;color:#275c9a;margin-bottom:2px}
+.ev-pop-body{white-space:pre-wrap;overflow-wrap:anywhere;color:#334155;max-height:120px;overflow:auto}
+.ev-pop-jump{margin-top:6px;border:1px solid #bdcce0;background:#f7fafc;color:#245b93;border-radius:6px;padding:4px 8px;font:inherit;font-size:12px;cursor:pointer;min-height:28px}
+.ev-pop-jump:hover{border-color:#2467d6;color:#2467d6}
+.evidence-pop hr{border:0;border-top:1px solid #e4eaf2;margin:8px 0}
+.ai-timeline-entry.ev-flash{outline:2px solid #0f7a8a;background:#e9f7f8}
+
+@media(max-width:900px){
+  .ai-layout.morning-layout{grid-template-columns:1fr}
+  #aiSourcePanel{position:static}
+  #aiSourcePanel .ai-timeline{max-height:none}
+  .raw-row{grid-template-columns:1fr 1fr}
+}
+@media(max-width:700px){
+  #aiBrief{grid-template-columns:1fr;max-height:none}
+  #aiBrief .morning-row{grid-template-columns:1fr;gap:2px}
+  .raw-row{grid-template-columns:1fr}
+  .evidence-pop{left:8px!important;right:8px;width:auto!important;max-width:none}
+}

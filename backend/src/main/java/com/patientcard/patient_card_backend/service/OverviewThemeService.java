@@ -29,6 +29,7 @@ public class OverviewThemeService {
 
     static {
         KEYS.put("newHead", "new-head");
+        KEYS.put("todayNewHead", "today-new-head");
         KEYS.put("newPill", "new-pill");
         KEYS.put("normalHead", "normal-head");
         KEYS.put("critBg", "crit-bg");
@@ -36,6 +37,7 @@ public class OverviewThemeService {
         KEYS.put("longBg", "long-bg");
         KEYS.put("longTx", "long-tx");
         DEFAULTS.put("newHead", "#10B9A0");
+        DEFAULTS.put("todayNewHead", "#7C3AED");
         DEFAULTS.put("newPill", "#059669");
         DEFAULTS.put("normalHead", "#5392FF");
         DEFAULTS.put("critBg", "#DC2626");

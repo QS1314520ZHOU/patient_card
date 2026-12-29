@@ -470,7 +470,7 @@ public class DeptOverviewService {
                 pressureUnassessed > 0 ? "partial" : "ok", true, asOfText, pressureHigh, pressureUnassessed,
                 "未评估 " + pressureUnassessed + " 人；为高风险人数，非已有损伤人数"));
         int newAdmissionTotal = newInDept + newDeparted;
-        metrics.add(metric("newAdmissions", "本窗新收（含已离科）", newAdmissionTotal, "人", "event-window",
+        metrics.add(metric("newAdmissions", "新收（含已离科）", newAdmissionTotal, "人", "event-window",
                 "partial", true, asOfText, newAdmissionTotal, 0,
                 "事件窗按 icuAdmissionTime 计算，在科新收 " + newInDept + " 人 + 窗内已离科 " + newDeparted + " 人"));
         metrics.add(metric("pipeHigh", "管道高风险", pipeHigh, "人", "current", "ok", true, asOfText, pipeHigh, 0, ""));

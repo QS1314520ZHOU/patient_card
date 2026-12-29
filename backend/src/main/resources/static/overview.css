@@ -37,6 +37,7 @@
   /* 颜色标识（可在「配色」面板实时调整，overview-theme.js 写入） */
   --head-bg: #5392FF;  --head-bg-2: #5392FF;   /* 普通卡头 */
   --new-head: #10B9A0; --new-head-2: #10B9A0;  /* 昨日收治卡头渐变终点色（昨日8点~今日8点） */
+  --today-new-head: #7C3AED;
   --new-pill-tx: #059669; --new-pill-ring: rgba(5, 150, 105, .22);
   --long-bg: #FDE68A;  --long-bd: #FCD34D; --long-tx: #7C2D12; /* 长程胶囊 */
 }
@@ -390,6 +391,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid rgba(2, 132, 199
   background: var(--new-head);
   background: var(--new-head);
 }
+.p-card.is-new-day .p-head { background: var(--today-new-head); }
+.p-card.is-new24 .p-head { background: var(--new-head); }
 .p-head .pill-new {
   display: inline-flex;
   align-items: center;

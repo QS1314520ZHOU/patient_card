@@ -70,14 +70,14 @@ public class PatientRiskService {
             return;
         }
 
-        Date[] businessWindow = currentBusinessWindow();
+        Date[] calendarDayWindow = currentCalendarDayWindow();
         // 卡头配色标识固定口径：北京时间 [昨日08:00, 今日08:00)
         Date markNow = new Date();
         for (Patient patient : patients) {
             Date admittedAt = patient.getIcuAdmissionTime();
             patient.setNewAdmission(admittedAt != null
-                    && !admittedAt.before(businessWindow[0])
-                    && admittedAt.before(businessWindow[1]));
+                    && !admittedAt.before(calendarDayWindow[0])
+                    && admittedAt.before(calendarDayWindow[1]));
             patient.setNewAdmission24h(DeptOverviewService.isNewAdmission24h(admittedAt, markNow));
             String admissionType = patient.getAdmissionType() == null ? "" : patient.getAdmissionType().trim();
             patient.setHospitalAdmission(AdmissionTypeFlags.hospitalAdmission(admissionType));
@@ -281,12 +281,9 @@ public class PatientRiskService {
         return pipeScoreType;
     }
 
-    private Date[] currentBusinessWindow() {
+    private Date[] currentCalendarDayWindow() {
         ZonedDateTime now = ZonedDateTime.now(HOSPITAL_ZONE);
-        LocalDate startDate = now.toLocalTime().isBefore(LocalTime.of(8, 0))
-                ? now.toLocalDate().minusDays(1)
-                : now.toLocalDate();
-        ZonedDateTime start = startDate.atTime(8, 0).atZone(HOSPITAL_ZONE);
+        ZonedDateTime start = now.toLocalDate().atStartOfDay(HOSPITAL_ZONE);
         return new Date[]{Date.from(start.toInstant()), Date.from(start.plusDays(1).toInstant())};
     }
 

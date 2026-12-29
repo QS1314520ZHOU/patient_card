@@ -33,6 +33,8 @@ mongo:
     deviceBind: deviceBind
     # 床旁采集（code=param_HuXiMoShi，strVal=呼吸模式，pid 关联患者；固定呼吸机不进 deviceBind，靠采集识别）
     bedside: bedside
+    # AI 交班 ISBAR / AI 结论缓存（_id = dept|patient|from|to|mrn|hisPid）
+    handoverDraft: handoverDraft
   # DataCenter 第二库（VI_ICU_ZYYZ 隔离/抢救医嘱）；database 留空则相关角标降级为不可用
   # host/port/username/password 缺省跟随主库 mongo.*；authSource 缺省为本库 database
   # DataCenter 与 SmartCare 不同集群或不同账号时，在 config/application.yml 里显式覆盖
@@ -109,3 +111,5 @@ overview:
 handover:
   enabled: false
   bqdm-by-dept: {}
+  # ISBAR / AI 结论入库缓存有效期（分钟）；命中后直接返回并提示缓存
+  cache-ttl-minutes: 720

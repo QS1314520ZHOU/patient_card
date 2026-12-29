@@ -12,6 +12,7 @@
   /* 颜色标识（「配色」面板实时调整，保存到 config/application.yml 的 overview.theme） */
   --head-bg: #5392FF;  --head-bg-2: #5392FF;
   --new-head: #10B9A0; --new-head-2: #10B9A0;
+  --today-new-head: #7C3AED;
   --new-pill-tx: #059669; --new-pill-ring: rgba(5, 150, 105, .22);
   --long-bg: #FDE68A;  --long-bd: #FCD34D; --long-tx: #7C2D12;
   --crit-bg: #DC2626;  --crit-ring: rgba(220, 38, 38, .18); /* VTE高 */
@@ -112,6 +113,8 @@ body {
   background: var(--new-head);
   background: var(--new-head);
 }
+.card.is-new-day .card-head { background: var(--today-new-head); }
+.card.is-new24 .card-head { background: var(--new-head); }
 .pill-new {
   display: inline-flex; align-items: center; gap: 4px;
   font-size: 11px; border-radius: 999px; padding: 1px 8px; white-space: nowrap;
@@ -157,6 +160,9 @@ body {
   margin-bottom: 2px; white-space: nowrap; overflow: hidden;
 }
 .meta-line b { color: var(--ink2); font-weight: 500; }
+.body-stats { display: flex; gap: 6px; align-items: center; min-height: 18px; color: var(--ink3); font-size: 11px; white-space: nowrap; }
+.body-stats b { color: var(--ink2); font-weight: 600; }
+.body-stat-sep { color: #CBD5E1; }
 
 .patient-diag {
   font-size: 13px;

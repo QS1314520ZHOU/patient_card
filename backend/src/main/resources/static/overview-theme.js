@@ -21,10 +21,16 @@
   /** vars(hex) 返回需要写入 :root 的 CSS 变量；contrastOn 用于可读性提示 */
   var ITEMS = [
     {
-      key: 'newHead', label: '新收病人卡头', desc: '当天新收（北京时间昨日08:00至今日08:00入科）的卡头统一颜色',
+      key: 'newHead', label: '24h新收卡头', desc: '北京时间昨日08:00至今日08:00入科且未超过24小时的卡头统一颜色',
       def: '#10B9A0', contrastOn: '#FFFFFF', contrastLabel: '白字',
       presets: ['#10B9A0', '#0EA5A4', '#10B981', '#0891B2', '#7C3AED', '#DB2777'],
       vars: function (hex) { return { '--new-head': hex, '--new-head-2': hex }; }
+    },
+    {
+      key: 'todayNewHead', label: '新收卡头', desc: '北京时间今日00:00至明日00:00入科病人的卡头颜色',
+      def: '#7C3AED', contrastOn: '#FFFFFF', contrastLabel: '白字',
+      presets: ['#7C3AED', '#6D28D9', '#DB2777', '#2563EB', '#0891B2', '#059669'],
+      vars: function (hex) { return { '--today-new-head': hex }; }
     },
     {
       key: 'newPill', label: '新收标签文字', desc: '卡头右侧白底「新收 HH:mm」的文字与圆点',
@@ -214,15 +220,16 @@
   }
 
   function previewHtml() {
-    var card = function (bed, name, who, right, isNew, body) {
-      return '<div class="tp-card' + (isNew ? ' is-new' : '') + '">'
+    var card = function (bed, name, who, right, kind, body) {
+      return '<div class="tp-card' + (kind ? ' is-' + kind : '') + '">'
         + '<div class="tp-card-head"><span class="tp-bed">' + bed + '床</span>'
         + '<span class="tp-name">' + name + '</span><span class="tp-who">' + who + '</span>'
         + '<span class="tp-right">' + right + '</span></div>'
         + '<div class="tp-card-body">' + body + '</div></div>';
     };
-    return card('16', '彭光学', '男76岁', '<span class="tp-pill new">新收 22:35</span>', true, '昨日08:00~今日08:00 入科 · 肾功能不全 <span class="tp-crit">VTE高危</span>')
-      + card('03', '陈康强', '男72岁', '<span class="tp-pill">入科27天</span><span class="tp-pill long">长程</span>', false, '其他病人 · 慢阻肺急性加重 <span class="tp-crit medium">VTE中</span>');
+    return card('16', '彭光学', '男76岁', '<span class="tp-pill new">24h新收 07:35</span>', 'new', '昨日08:00~今日08:00 入科 · 肾功能不全 <span class="tp-crit">VTE高危</span>')
+      + card('08', '李明华', '男64岁', '<span class="tp-pill new">新收 10:20</span>', 'today-new', '今日00:00后入科 · 肺部感染')
+      + card('03', '陈康强', '男72岁', '<span class="tp-pill">入科27天</span><span class="tp-pill long">长程</span>', '', '其他病人 · 慢阻肺急性加重 <span class="tp-crit medium">VTE中</span>');
   }
 
   function buildPanel() {

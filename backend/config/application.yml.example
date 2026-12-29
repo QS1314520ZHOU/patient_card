@@ -17,6 +17,8 @@ mongo:
     deviceBind: deviceBind
     # 床旁采集：呼吸模式 code=param_HuXiMoShi（strVal），pid 关联患者；固定呼吸机不进 deviceBind
     bedside: bedside
+    # AI 交班 ISBAR / AI 结论缓存（主库）
+    handoverDraft: handoverDraft
   # DataCenter 第二库（隔离/抢救医嘱 VI_ICU_ZYYZ）；database 留空=停用相关角标
   # 下列 host/port/username/password/authSource/authMechanism 全部可省略，
   # 省略时缺省跟随上面的主库配置（authSource 缺省为本段的 database）。
@@ -123,6 +125,8 @@ handover:
   # 全天 08:00/08:00；白班示例 08:00/20:00；夜班示例 20:00/08:00。
   shift-start: "08:00"
   shift-end: "08:00"
+  # ISBAR / AI 结论入库缓存有效期（分钟）；同患者同交班窗口命中后直接返回并提示缓存
+  cache-ttl-minutes: 720
   # 默认无需按科室配置 BQDM，BLBCJL 请求以住院号 BLH 查询。
   bqdm-by-dept: {}
   ai:

@@ -23,7 +23,7 @@ public class HandoverAi {
  @Value("${handover.ai.max-tokens:3000}") private int maxTokens = 3000;
  private final ObjectMapper json;
  public HandoverAi(ObjectMapper json){this.json=json;}
- public static class Result {public String draft,from,to,asOf;public Map<String,String> identity;public Map<String,String> sections;public List<HandoverData.Source> sources,availableSources;public List<String> warnings;}
+ public static class Result {public String draft,from,to,asOf;public Map<String,String> identity;public Map<String,String> sections;public List<HandoverData.Source> sources,availableSources;public List<String> warnings;public boolean fromCache;public String savedAt;public boolean savedToDb;public boolean cacheMissedSave;public boolean reviewed;public String reviewedAt;public Map<String,String> reviewedSections;public String reviewedDraft;}
  public Result generate(HandoverData.Snapshot snapshot){
   if(base==null||base.isBlank()||model==null||model.isBlank()||embeddingModel==null||embeddingModel.isBlank())throw new IllegalStateException("院内模型或向量接口未配置完整");
   List<HandoverData.Source> selected=new ArrayList<>(); List<String> warnings=new ArrayList<>(snapshot.warnings);

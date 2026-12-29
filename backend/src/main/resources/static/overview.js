@@ -716,7 +716,7 @@
       { label: '呼吸机在用', value: metricValue('ventilator'), key: 'ventilator' },
       { label: '跌倒高风险', value: metricValue('fallHigh'), key: 'fallHigh' },
       { label: '压疮高风险', value: metricValue('pressureHigh'), key: 'pressureHigh' },
-      { label: '本班新收', value: metricValue('newAdmissions'), key: 'newAdmissions' },
+      { label: '新收', value: metricValue('newAdmissions'), key: 'newAdmissions' },
       {
         label: '待闭环危急值',
         value: metricValue('criticalPending'),
@@ -936,7 +936,10 @@
   function patientCard(p) {
     const el = document.createElement('div');
     const new24 = isNew24(p);
-    el.className = 'p-card' + (new24 ? ' is-new24' : '') + (p.opo ? ' is-opo' : '');
+    el.className = 'p-card'
+      + (p.newAdmission ? ' is-new-day' : '')
+      + (new24 ? ' is-new24' : '')
+      + (p.opo ? ' is-opo' : '');
     el.dataset.bed = p.bed || '';
     el.dataset.pid = p.id || '';
     if (state.pinnedId === p.id || state.hoverId === p.id) el.classList.add('is-active');
