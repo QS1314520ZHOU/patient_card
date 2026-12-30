@@ -9,6 +9,7 @@ import com.patientcard.patient_card_backend.model.overview.OverviewSnapshot;
 import com.patientcard.patient_card_backend.service.DeptOverviewService;
 import com.patientcard.patient_card_backend.service.OverviewThemeService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -26,7 +27,6 @@ import java.util.stream.Collectors;
 @Slf4j
 @RestController
 @RequestMapping("/api/v1/icu-overview")
-@CrossOrigin
 public class OverviewController {
 
     private static final ZoneId HOSPITAL_ZONE = ZoneId.of("Asia/Shanghai");
@@ -42,11 +42,11 @@ public class OverviewController {
 
     /** 大屏统一配色（读 config/application.yml 的 overview.theme） */
     @GetMapping("/theme")
-    public Map<String, Object> getTheme() {
+    public ResponseEntity<?> getTheme() {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("colors", themeService.current());
         body.put("keyRequired", themeService.keyRequired());
-        return body;
+        return noStore(ResponseEntity.ok(body));
     }
 
     /** 保存统一配色：回写 config/application.yml，所有大屏刷新后生效 */
@@ -54,21 +54,21 @@ public class OverviewController {
     public ResponseEntity<?> saveTheme(@RequestBody Map<String, String> colors,
                                        @RequestHeader(value = "X-Theme-Key", required = false) String key) {
         if (!themeService.checkKey(key)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", key == null || key.isEmpty() ? "需要配色口令" : "配色口令不正确",
-                            "keyRequired", true));
+            return noStore(ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("error", !themeService.editingEnabled() ? "配色保存已禁用（未配置口令）" : (key == null || key.isEmpty() ? "需要配色口令" : "配色口令不正确"),
+                            "keyRequired", true)));
         }
         try {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("colors", themeService.save(colors));
             body.put("keyRequired", themeService.keyRequired());
-            return ResponseEntity.ok(body);
+            return noStore(ResponseEntity.ok(body));
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
+            return noStore(ResponseEntity.badRequest().body(Map.of("error", ex.getMessage())));
         } catch (Exception ex) {
             log.error("保存大屏配色失败", ex);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of("error", "保存失败：" + ex.getMessage()));
+            return noStore(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("error", "配色保存失败，请稍后重试")));
         }
     }
 
@@ -76,11 +76,11 @@ public class OverviewController {
      * 科室上下文解析（resolve 的只读等价物）：校验 deptCode 并返回规范范围。
      */
     @GetMapping("/context/{deptCode}")
-    public OverviewScope resolveContext(@PathVariable String deptCode) {
+    public ResponseEntity<?> resolveContext(@PathVariable String deptCode) {
         if (deptCode == null || deptCode.trim().isEmpty()) {
-            throw new IllegalArgumentException("科室编码不能为空");
+            return noStore(ResponseEntity.badRequest().body(Map.of("error", "科室编码不能为空")));
         }
-        return overviewService.resolveScope(deptCode);
+        return noStore(ResponseEntity.ok(overviewService.resolveScope(deptCode)));
     }
 
     /**
@@ -94,19 +94,19 @@ public class OverviewController {
             @RequestParam(required = false) String eventFrom,
             @RequestParam(required = false) String eventTo) {
         if (deptCode == null || deptCode.trim().isEmpty()) {
-            return ResponseEntity.badRequest().body(Map.of("error", "科室编码不能为空"));
+            return noStore(ResponseEntity.badRequest().body(Map.of("error", "科室编码不能为空")));
         }
         try {
             Date from = DeptOverviewService.parseDate(eventFrom);
             Date to = DeptOverviewService.parseDate(eventTo);
             OverviewSnapshot snapshot = overviewService.buildSnapshot(deptCode, from, to, windowPreset);
-            return ResponseEntity.ok(snapshot);
+            return noStore(ResponseEntity.ok(snapshot));
         } catch (Exception ex) {
             // 快照失败必须留痕，否则前端只见“生成失败：null”无从排查
             log.error("概览快照生成失败 deptCode={}", deptCode, ex);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of("error", "概览快照生成失败：" + ex.getMessage(),
-                            "qualityStatus", "unavailable"));
+            return noStore(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("error", "概览快照生成失败，请稍后重试",
+                            "qualityStatus", "unavailable")));
         }
     }
 
@@ -118,8 +118,13 @@ public class OverviewController {
                                          @PathVariable String metricKey) {
         OverviewSnapshot snapshot = overviewService.getSnapshot(snapshotId);
         if (snapshot == null) {
-            return ResponseEntity.status(HttpStatus.GONE)
-                    .body(Map.of("error", "快照已过期，请刷新后重试", "snapshotId", snapshotId));
+            return noStore(ResponseEntity.status(HttpStatus.GONE)
+                    .body(Map.of("error", "快照已过期，请刷新后重试", "snapshotId", snapshotId)));
+        }
+        boolean knownMetric = snapshot.getMetrics() != null && snapshot.getMetrics().stream()
+                .anyMatch(m -> metricKey.equals(m.getMetricKey()));
+        if (!knownMetric) {
+            return noStore(ResponseEntity.badRequest().body(Map.of("error", "未知指标，无法下钻")));
         }
         Set<String> patientIds = new HashSet<>(
                 snapshot.getMetricPatientIds().getOrDefault(metricKey, List.of()));
@@ -137,7 +142,7 @@ public class OverviewController {
         body.put("metricKey", metricKey);
         body.put("patients", patients);
         body.put("departures", departures);
-        return ResponseEntity.ok(body);
+        return noStore(ResponseEntity.ok(body));
     }
 
     /**
@@ -148,19 +153,19 @@ public class OverviewController {
     public ResponseEntity<?> handover(@PathVariable String patientId,
                                       @RequestParam(required = false) String snapshotId) {
         if (snapshotId == null || snapshotId.trim().isEmpty()) {
-            return ResponseEntity.badRequest()
-                    .body(Map.of("error", "缺少 snapshotId：交班详情只能在已授权的快照范围内读取"));
+            return noStore(ResponseEntity.badRequest()
+                    .body(Map.of("error", "缺少快照标识：交班详情只能在已授权的快照范围内读取")));
         }
         OverviewSnapshot snapshot = overviewService.getSnapshot(snapshotId.trim());
         if (snapshot == null) {
-            return ResponseEntity.status(HttpStatus.GONE)
-                    .body(Map.of("error", "快照已过期，请刷新后重试", "snapshotId", snapshotId));
+            return noStore(ResponseEntity.status(HttpStatus.GONE)
+                    .body(Map.of("error", "快照已过期，请刷新后重试", "snapshotId", snapshotId)));
         }
         OverviewPatient patient = overviewService.getPatientFromSnapshot(snapshot, patientId);
         if (patient == null) {
             log.warn("交班详情拒绝：患者 {} 不在快照 {} 范围内", patientId, snapshotId);
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("error", "患者不在该快照范围内", "patientId", patientId));
+            return noStore(ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "患者不在该快照范围内", "patientId", patientId)));
         }
 
         Map<String, Object> body = new LinkedHashMap<>();
@@ -175,9 +180,12 @@ public class OverviewController {
         if (Boolean.TRUE.equals(patient.getTransferIn())) admissionTypes.add("转入");
         List<Map<String, Object>> blocks = new ArrayList<>();
         blocks.add(block("患者摘要", List.of(
-                "入科时间：" + (patient.getAdmissionTime() == null ? "缺失" : fmtTime(patient.getAdmissionTime())),
-                "入科天数：" + (patient.getIcuDays() == null ? "-" : patient.getIcuDays()),
-                "主要诊断：" + blank(patient.getDiagnosis()),
+                "年龄/性别：" + (patient.getAge() == null ? "—" : patient.getAge() + "岁")
+                        + " / " + (patient.getGender() == null ? "—" : patient.getGender()),
+                "入科时间：" + (patient.getAdmissionTime() == null ? "未记录" : fmtTime(patient.getAdmissionTime())),
+                "入科天数：" + (patient.getIcuDays() == null ? "—" : patient.getIcuDays()),
+                "主要诊断：" + (patient.getDiagnosis() == null || patient.getDiagnosis().trim().isEmpty()
+                        ? "暂无诊断" : patient.getDiagnosis()),
                 "入科类型：" + (admissionTypes.isEmpty() ? "常规" : String.join(" + ", admissionTypes)),
                 "责任组：" + (Boolean.TRUE.equals(patient.getOpo()) ? "其他" : blank(patient.getMedicalGroup())),
                 "主管医生：" + blank(patient.getBedDoctor()),
@@ -186,8 +194,9 @@ public class OverviewController {
         blocks.add(block("当前支持", List.of(
                 "呼吸支持：" + (Boolean.TRUE.equals(patient.getVentilator())
                         ? "呼吸机在用" + (patient.getVentMode() == null
-                        ? "（模式未采集）"
-                        : "（模式 " + patient.getVentMode() + "）")
+                        ? "（模式未采集或已过期）"
+                        : "（模式 " + patient.getVentMode()
+                        + (patient.getVentModeTime() == null ? "" : " · 采集 " + fmtTime(patient.getVentModeTime())) + "）")
                         : "无呼吸机在用记录"),
                 "CRRT：" + (Boolean.TRUE.equals(patient.getCrrt()) ? "在用" : "无记录"),
                 "高级脏器支持：" + (Boolean.TRUE.equals(patient.getOrganSupport())
@@ -207,13 +216,15 @@ public class OverviewController {
                 "正式签署与复述确认不在本屏实现范围"
         ), "unavailable"));
         body.put("blocks", blocks);
-        return ResponseEntity.ok(body);
+        return noStore(ResponseEntity.ok(body));
     }
 
     /** 未闭环危急值 = 下一班必须督办的事项（跨班承接，不因换班消失） */
     private List<String> actionLines(OverviewPatient p) {
         List<String> lines = new ArrayList<>();
-        if (p.getCriticals() != null) {
+        if (p.getCriticals() == null) {
+            lines.add("危急值暂不可用（无住院标识或查询失败），请到源系统核对");
+        } else if (p.getCriticals() != null) {
             for (CriticalItem c : p.getCriticals()) {
                 if (Boolean.TRUE.equals(c.getHandled())) continue;
                 String mark = Boolean.TRUE.equals(c.getCarriedOver()) ? "跨班承接" : "本班新增";
@@ -221,6 +232,13 @@ public class OverviewController {
                 lines.add(String.format("[%s] %s %s @ %s%s（源系统标记未闭环）",
                         mark, c.getItem(), c.getValue(), fmtTime(c.getTime()), age));
             }
+        }
+        int shownPending = (int) lines.stream().filter(l -> l.startsWith("[")).count();
+        if (p.getCriticalPending() != null && p.getCriticalPending() > shownPending) {
+            lines.add("另有 " + (p.getCriticalPending() - shownPending) + " 项未闭环危急值未逐项显示");
+        }
+        if (p.getCriticalUnknown() != null && p.getCriticalUnknown() > 0) {
+            lines.add("另有 " + p.getCriticalUnknown() + " 项危急值状态无法识别，请到源系统核对");
         }
         if (lines.isEmpty()) {
             lines.add("无未闭环危急值");
@@ -230,7 +248,10 @@ public class OverviewController {
     }
 
     private List<String> criticalLines(OverviewPatient p) {
-        if (p.getCriticals() == null || p.getCriticals().isEmpty()) {
+        if (p.getCriticals() == null) {
+            return List.of("危急值暂不可用（无住院标识或查询失败），不代表无危急值");
+        }
+        if (p.getCriticals().isEmpty()) {
             return List.of("无未闭环/事件窗内危急值记录");
         }
         List<String> lines = new ArrayList<>();
@@ -242,6 +263,10 @@ public class OverviewController {
                     : (Boolean.TRUE.equals(c.getCarriedOver()) ? "跨班承接" : "本班未闭环");
             lines.add(String.format("%s｜%s %s @ %s", state, c.getItem(), c.getValue(), fmtTime(c.getTime())));
         }
+        int totalItems = nvl(p.getCriticalPending()) + nvl(p.getCriticalHandled()) + nvl(p.getCriticalUnknown());
+        if (totalItems > p.getCriticals().size()) {
+            lines.add("另有 " + (totalItems - p.getCriticals().size()) + " 项未逐项显示");
+        }
         return lines;
     }
 
@@ -251,11 +276,22 @@ public class OverviewController {
         if (all == null || all.isEmpty()) {
             return List.of("事件窗内无已接入的结构化变化记录");
         }
-        return all.stream()
+        List<String> lines = all.stream()
                 .filter(c -> patientId.equals(c.getPatientId()))
                 .map(c -> (fmtTime(c.getTime()) + " " + c.getLabel() + " "
                         + (c.getDetail() == null ? "" : c.getDetail())).trim())
                 .collect(Collectors.toList());
+        if (lines.isEmpty()) lines.add("事件窗内无已接入的结构化变化记录");
+        Object truncated = snapshot.getQuality() == null ? null : snapshot.getQuality().get("changesTruncated");
+        if (Boolean.TRUE.equals(truncated)) {
+            Object total = snapshot.getQuality().get("changesTotal");
+            Object returned = snapshot.getQuality().get("changesReturned");
+            if (total instanceof Number && returned instanceof Number) {
+                lines.add("本班变化清单已截断：另有 "
+                        + (((Number) total).intValue() - ((Number) returned).intValue()) + " 项未显示");
+            }
+        }
+        return lines;
     }
 
     private static int nvl(Integer value) {
@@ -271,17 +307,20 @@ public class OverviewController {
 
     private List<String> riskLines(OverviewPatient p) {
         List<String> lines = new ArrayList<>();
-        lines.add("跌倒：" + riskText(p.getFallLevel(), p.getFallResult(), p.getFallScore(), p.getFallAssessTime()));
-        lines.add("压力性损伤：" + riskText(p.getPressureLevel(), p.getPressureResult(), p.getPressureScore(), p.getPressureAssessTime()));
-        lines.add("管道：" + levelText(p.getPipeLevel()));
-        lines.add("营养：" + levelText(p.getNutritionLevel()));
-        lines.add("VTE：" + (p.getVteResult() != null ? p.getVteResult() : levelText(p.getVteLevel())));
+        lines.add("跌倒：" + riskText(p.getFallLevel(), p.getFallResult(), p.getFallScore(), p.getFallAssessTime(), p.getFallStale()));
+        lines.add("压力性损伤：" + riskText(p.getPressureLevel(), p.getPressureResult(), p.getPressureScore(), p.getPressureAssessTime(), p.getPressureStale()));
+        lines.add("管道：" + riskText(p.getPipeLevel(), p.getPipeResult(), null, p.getPipeAssessTime(), p.getPipeStale()));
+        lines.add("营养：" + riskText(p.getNutritionLevel(), p.getNutritionResult(), null, p.getNutritionAssessTime(), p.getNutritionStale()));
+        lines.add("VTE：" + riskText(p.getVteLevel(), p.getVteResult(), null, p.getVteAssessTime(), p.getVteStale()));
         return lines;
     }
 
-    private String riskText(String level, String result, String score, Date time) {
-        if ("none".equals(level)) {
+    private String riskText(String level, String result, String score, Date time, Boolean stale) {
+        if (level == null || "none".equals(level)) {
             return "未评估（未评估≠低风险）";
+        }
+        if ("unknown".equals(level)) {
+            return "等级未知（未评估≠低风险）" + (time == null ? "" : " @ " + fmtTime(time));
         }
         StringBuilder sb = new StringBuilder(result == null ? levelText(level) : result);
         if (score != null && !score.isEmpty()) {
@@ -290,6 +329,7 @@ public class OverviewController {
         if (time != null) {
             sb.append(" @ ").append(fmtTime(time));
         }
+        if (Boolean.TRUE.equals(stale)) sb.append("（评估已过期）");
         return sb.toString();
     }
 
@@ -315,6 +355,13 @@ public class OverviewController {
         block.put("lines", lines);
         block.put("quality", quality);
         return block;
+    }
+
+    private static ResponseEntity<?> noStore(ResponseEntity<?> response) {
+        return ResponseEntity.status(response.getStatusCode())
+                .cacheControl(CacheControl.noStore())
+                .headers(response.getHeaders())
+                .body(response.getBody());
     }
 
     private String blank(String value) {

@@ -1,5 +1,6 @@
 package com.patientcard.patient_card_backend.model.patient;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.patientcard.patient_card_backend.dxmEnum.Gender;
 import lombok.Data;
 import org.springframework.data.mongodb.core.mapping.Document;
@@ -32,26 +33,33 @@ public class Patient {
 
     private Date birthday;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String nativePlace; // 籍贯
 
     private String weight; // 体重
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String documentType;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String occupation;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String homePhone;
 
     private Gender gender; // 性别
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String maritalStatus;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String address; // 地址
 
     private String bloodType; // 血型类型
 
     private String bloodRH; // 血型
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String nation;
 
     private String pastHistory;  // 既往史
@@ -60,14 +68,19 @@ public class Patient {
 
     private List<AllergicAndPastRecord> allergicAndPastRecordList; // 过敏史记录
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String contactsName;  // 联系人
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String contactRelationship;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String contactPhone; // 联系人电话
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String contactAddress; // 联系人地址
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String settlementMethod;
 
     private String hospitalTime;
@@ -111,10 +124,13 @@ public class Patient {
 
     private List<String> clinicalDiagnosisCodeList;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String insuranceType;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String insuranceNumber;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String hospitalNumber;
 
     private String dept;
@@ -123,8 +139,10 @@ public class Patient {
 
     private String medicalGroup; // 组别（大交班分组展示）
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String idCard;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String tel;
 
     private String operation; // 手术
@@ -135,16 +153,20 @@ public class Patient {
 
     private String chiefComplaint;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String bedDoctorId;
 
     private String bedDoctor; // 管床医生
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String bedDoctorPhone;
 
     private String bedPhysician;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String bedPhysicianPhone;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String treatedDoctorId;
 
     private String treatedDoctor;
@@ -185,16 +207,22 @@ public class Patient {
 
     private String specialDischargedCause;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String idType;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String contactsPhone;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String contactsRelation;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String operationsNumber;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String icuOrderNumber;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private String editInICUAccountId;
 
     private Date editInICUTime;
@@ -219,6 +247,7 @@ public class Patient {
 
     private Integer useBedDays;
 
+    @JsonIgnore // 敏感字段不随卡片接口外发
     private Set<String> scholarShipIdList;
 
     private Boolean isNewPat;

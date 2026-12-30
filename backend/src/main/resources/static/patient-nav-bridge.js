@@ -2,26 +2,42 @@
  * 宿主桥接：监听科室概览 iframe 的 SmartCareNavigate，
  * 双击选中患者后，通过宿主菜单打开「病情概览」新页签。
  *
- * 安装：宿主 index.html 的 </body> 前加入：
- *   <script src="http://192.168.31.167:18088/patient-nav-bridge.js"></script>
- * 然后 Ctrl+F5 强刷。
+ * 安装：宿主页面 </body> 前引入本脚本，然后强刷。
+ * 安全：只接受 ALLOWED_ORIGINS 中配置的来源（大屏/卡片页所在地址）发来的导航消息；
+ * 部署时把大屏地址的 Origin 填入下方常量，未配置时只接受同源消息。
  */
 (function () {
   'use strict';
   window.__patientNavBridge = true;
 
+  // 允许发来导航消息的来源（大屏/病人卡片页地址），如 'http://192.168.1.10:18088'
+  var ALLOWED_ORIGINS = [
+    // 'http://大屏地址:端口',
+  ];
+  var NOTIFY_MAX = 15;
+  var notifyCount = 0;
+  var notifyTimer = null;
+
   function notifyIframes() {
+    if (notifyCount >= NOTIFY_MAX) {
+      if (notifyTimer) { clearInterval(notifyTimer); notifyTimer = null; }
+      return;
+    }
+    notifyCount += 1;
     try {
       var iframes = document.querySelectorAll('iframe');
+      var targets = ALLOWED_ORIGINS.length ? ALLOWED_ORIGINS : [location.origin];
       for (var i = 0; i < iframes.length; i++) {
-        try {
-          iframes[i].contentWindow.postMessage({ type: 'SmartCareNavigateReady' }, '*');
-        } catch (e) { /* ignore */ }
+        for (var j = 0; j < targets.length; j++) {
+          try {
+            iframes[i].contentWindow.postMessage({ type: 'SmartCareNavigateReady' }, targets[j]);
+          } catch (e) { /* ignore */ }
+        }
       }
     } catch (e) { /* ignore */ }
   }
   notifyIframes();
-  setInterval(notifyIframes, 2000);
+  notifyTimer = setInterval(notifyIframes, 2000);
 
   function mouseClick(el) {
     if (!el) return false;
@@ -147,13 +163,11 @@
   window.addEventListener('message', function (e) {
     var d = e.data;
     if (!d || d.type !== 'SmartCareNavigate' || d.action !== 'openPatientReview') return;
-    try {
-      if (e.origin && e.origin !== location.origin) {
-        if (!d.patientId && !d.mrn && !d.name) return;
-      }
-    } catch (err) { /* ignore */ }
+    // 只接受配置来源（或同源）的消息，其余一律忽略
+    var allowed = e.origin === location.origin || ALLOWED_ORIGINS.indexOf(e.origin) >= 0;
+    if (!allowed) return;
+    if (!d.patientId && !d.mrn && !d.name && !d.bed) return;
 
-    notifyIframes();
     selectPatient({ id: d.patientId, mrn: d.mrn, bed: d.bed, name: d.name }, function () {
       openReviewTab();
     });

@@ -10,7 +10,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /** Read-only hospital interface. Never log keys, identifiers, body or remote responses. */
 @Component
@@ -22,6 +21,8 @@ public class BlbcjlClient {
     @Value("${CLINICAL_NOTES_BLBCJL_CONNECT_TIMEOUT_MS:5000}") private int connectTimeoutMs;
     @Value("${CLINICAL_NOTES_BLBCJL_READ_TIMEOUT_MS:15000}") private int readTimeoutMs;
     @Value("${CLINICAL_NOTES_BLBCJL_MAX_RESPONSE_BYTES:2097152}") private int maxResponseBytes;
+    @Value("${CLINICAL_NOTES_BLBCJL_ALLOW_PUBLIC_ENDPOINT:${AI_ALLOW_PUBLIC_ENDPOINT:false}}") private boolean allowPublicEndpoint;
+    @Value("${CLINICAL_NOTES_BLBCJL_ALLOW_HTTP_PRIVATE_ENDPOINT:${AI_ALLOW_HTTP_PRIVATE_ENDPOINT:false}}") private boolean allowHttpPrivateEndpoint;
     private final ObjectMapper json;
     public BlbcjlClient(ObjectMapper json) { this.json = json; }
     public byte[] fetch(String mrn, String bqdm) {
@@ -32,7 +33,9 @@ public class BlbcjlClient {
         HttpURLConnection c = null;
         try {
             URI uri = URI.create(endpoint);
-            if (!Set.of("http", "https").contains(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) throw new IllegalArgumentException();
+            // Same policy as the AI gateway: private/loopback by default,
+            // public needs an explicit switch, http needs its own switch.
+            HandoverGuard.checkEndpoint(uri, allowPublicEndpoint, allowHttpPrivateEndpoint);
             c = (HttpURLConnection) uri.toURL().openConnection();
             c.setInstanceFollowRedirects(false);
             c.setRequestMethod("POST"); c.setDoOutput(true);

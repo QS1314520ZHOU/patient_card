@@ -30,7 +30,7 @@
     const requestDept = department, seq = ++requestSeq;
     rows.replaceChildren(); revision = 0; saveButton.disabled = true;
     dialog.querySelector('#group-key').value = '';
-    dialog.querySelector('#group-settings-dept').textContent = `当前科室编码：${department}`;
+    dialog.querySelector('#group-settings-dept').textContent = '当前科室的组别显示名称';
     message('正在读取配置…'); dialog.showModal();
     try {
       const response = await fetch(`/api/group-mappings/${encodeURIComponent(department)}`, {cache: 'no-store'});
@@ -44,7 +44,7 @@
       [...names].sort((a,b) => a.localeCompare(b, 'zh')).forEach(name => addRow(name, mapped.get(name) || ''));
       if (!names.size) addRow();
       saveButton.disabled = !data.editingEnabled;
-      message(data.editingEnabled ? '修改后点击保存，所有客户端刷新后生效。' : '尚未设置组别管理口令，请联系管理员配置后重启服务。', !data.editingEnabled);
+      message(data.editingEnabled ? '修改后点击保存，所有页面刷新后生效。' : '尚未设置组别管理口令，请联系管理员开通。', !data.editingEnabled);
     } catch (e) { if (seq === requestSeq && dialog.open) message(e.message || '读取失败，请稍后重试', true); }
   });
   dialog.querySelector('#group-add').addEventListener('click', () => addRow());
@@ -56,7 +56,7 @@
       if (!source && !display) continue;
       if (!source) { message('请填写原组别名称。', true); inputs[0].focus(); return; }
       if (!display) continue; // blank removes an existing alias and preserves original
-      if (source === '未分组' || display === '未分组') { message('“未分组”为系统保留名称。', true); return; }
+      if (display === '未分组' || display === '其他') { message('“未分组”“其他”为系统保留名称，不能用作显示名称。', true); return; }
       if (seen.has(source)) { message(`原组别重复：${source}`, true); return; }
       seen.add(source); mapping.push({source, display});
     }

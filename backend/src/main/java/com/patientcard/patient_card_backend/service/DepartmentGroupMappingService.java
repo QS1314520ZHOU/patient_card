@@ -48,7 +48,11 @@ public class DepartmentGroupMappingService {
     public static String displayName(String name, Map<String, String> aliases) {
         if (name == null || name.trim().isEmpty()) return name;
         String source = name.trim();
-        return aliases.getOrDefault(source, source);
+        String display = aliases == null ? source : aliases.getOrDefault(source, source);
+        // 「其他」是占床标记组保留名：源医疗组叫其他（或旧配置别名写了其他）时加后缀区分，不与标记组混
+        if ("其他".equals(display)) return "其他（医疗组）";
+        if ("未分组".equals(display) && !"未分组".equals(source)) return "未分组（医疗组）";
+        return display;
     }
     public static String deptCode(String value) {
         String result = value == null ? "" : value.trim();
@@ -64,8 +68,8 @@ public class DepartmentGroupMappingService {
             String display = row.get("display") == null ? "" : row.get("display").trim();
             if (source.isEmpty() || display.isEmpty() || source.length() > 100 || display.length() > 100)
                 throw new IllegalArgumentException("原组别和显示名称不能为空，且不能超过100字");
-            if ("未分组".equals(source) || "未分组".equals(display))
-                throw new IllegalArgumentException("“未分组”为系统保留名称");
+            if ("未分组".equals(display) || "其他".equals(display))
+                throw new IllegalArgumentException("“未分组”“其他”为系统保留名称，不能用作显示名称");
             if (!seen.add(source)) throw new IllegalArgumentException("原组别重复：" + source);
             result.add(new Document("source", source).append("display", display));
         }

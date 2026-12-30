@@ -51,7 +51,7 @@ public class OverviewThemeService {
     private final Environment env;
     /** 可选：显式指定要回写的配置文件；留空则自动定位 JAR 同级 config/application.yml */
     private final String configFileProp;
-    /** 可选：非空时保存配色需要提供此口令（请求头 X-Theme-Key） */
+    /** 保存配色口令（请求头 X-Theme-Key）；为空时禁用保存（fail-closed，与组别映射一致） */
     private final String editKey;
 
     public OverviewThemeService(Environment env,
@@ -66,8 +66,13 @@ public class OverviewThemeService {
         return !editKey.isEmpty();
     }
 
+    /** 是否允许保存配色：未配置口令时禁用保存 */
+    public boolean editingEnabled() {
+        return !editKey.isEmpty();
+    }
+
     public boolean checkKey(String provided) {
-        if (editKey.isEmpty()) return true;
+        if (editKey.isEmpty()) return false;
         if (provided == null) return false;
         return MessageDigest.isEqual(editKey.getBytes(StandardCharsets.UTF_8),
                 provided.trim().getBytes(StandardCharsets.UTF_8));
@@ -90,6 +95,9 @@ public class OverviewThemeService {
 
     /** 校验并写回 yml；返回保存后的完整配色 */
     public synchronized Map<String, String> save(Map<String, String> input) throws IOException {
+        if (!editingEnabled()) {
+            throw new IllegalStateException("尚未配置配色口令（overview.theme.edit-key），保存已禁用");
+        }
         Map<String, String> merged = current();
         if (input != null) {
             for (String key : KEYS.keySet()) {
@@ -103,12 +111,10 @@ public class OverviewThemeService {
         }
         Path file = resolveConfigFile();
         if (file == null) {
-            throw new IOException("未找到外部配置文件 config/application.yml，"
-                    + "请确认以 --spring.config.additional-location=file:<目录>/config/ 启动，"
-                    + "或配置 overview.theme.config-file");
+            throw new IOException("未找到外部配置文件，请确认启动方式或联系管理员");
         }
         writeTheme(file, merged);
-        log.info("大屏配色已保存到 {}：{}", file, merged);
+        log.info("大屏配色已保存：{}", merged);
         return merged;
     }
 
@@ -149,7 +155,7 @@ public class OverviewThemeService {
             Object theme = ((Map<String, Object>) overview).get("theme");
             return theme instanceof Map ? (Map<String, Object>) theme : null;
         } catch (Exception ex) {
-            log.warn("读取配色配置失败 {}：{}", file, ex.getMessage());
+            log.warn("读取配色配置失败：{}", ex.getMessage());
             return null;
         }
     }
@@ -157,7 +163,8 @@ public class OverviewThemeService {
     /**
      * 行级更新 overview.theme 段：已有的颜色行就地替换，缺失的追加到 theme 段末尾；
      * 无 theme 段则插入到 overview 段首；无 overview 段则追加到文件末尾。
-     * 写入前备份为 application.yml.bak，并通过临时文件原子替换。
+     * 写入前仅备份 theme 段颜色到 application.yml.theme.bak（不复制含密钥的
+     * 整份配置文件），并通过临时文件原子替换。
      */
     private void writeTheme(Path file, Map<String, String> theme) throws IOException {
         String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
@@ -198,7 +205,7 @@ public class OverviewThemeService {
             for (Map.Entry<String, String> e : KEYS.entrySet()) {
                 block.add(childIndent + e.getValue() + ": \"" + theme.get(e.getKey()) + "\"");
             }
-            block.add(childIndent + "# 非空时保存配色需输入此口令；留空则任何能打开大屏的人都可保存");
+            block.add(childIndent + "# 保存配色口令；留空=禁用保存（fail-closed）");
             block.add(childIndent + "edit-key: \"\"");
             lines.addAll(overviewIdx + 1, block);
         } else {
@@ -236,8 +243,15 @@ public class OverviewThemeService {
         }
 
         String out = (bom ? "\uFEFF" : "") + String.join(nl, lines);
-        Path bak = file.resolveSibling(file.getFileName() + ".bak");
-        Files.copy(file, bak, StandardCopyOption.REPLACE_EXISTING);
+        // 只备份 theme 段颜色，绝不复制含数据库口令等密钥的整份配置
+        StringBuilder bakText = new StringBuilder("# overview.theme 颜色备份（保存配色前自动生成，不含其它配置与密钥）\n");
+        bakText.append("overview:\n  theme:\n");
+        for (Map.Entry<String, String> e : KEYS.entrySet()) {
+            bakText.append("    ").append(e.getValue()).append(": \"")
+                    .append(theme.get(e.getKey())).append("\"\n");
+        }
+        Path bak = file.resolveSibling(file.getFileName() + ".theme.bak");
+        Files.write(bak, bakText.toString().getBytes(StandardCharsets.UTF_8));
         Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
         Files.write(tmp, out.getBytes(StandardCharsets.UTF_8));
         try {

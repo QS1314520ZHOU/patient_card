@@ -45,13 +45,13 @@
       vars: function (hex) { return { '--head-bg': hex, '--head-bg-2': hex }; }
     },
     {
-      key: 'critBg', label: 'VTE高标签底色', desc: 'VTEMC 包含 VTE高 时的标签（白字）',
+      key: 'critBg', label: 'VTE高标签底色', desc: 'VTE 高危标签（白字）',
       def: '#DC2626', contrastOn: '#FFFFFF', contrastLabel: '白字',
       presets: ['#DC2626', '#B91C1C', '#E11D48', '#BE123C', '#C2410C', '#7C3AED'],
       vars: function (hex) { return { '--crit-bg': hex, '--crit-ring': rgba(hex, 0.18) }; }
     },
     {
-      key: 'critMediumBg', label: 'VTE中标签底色', desc: 'VTEMC 包含 VTE中 时的标签（白字）',
+      key: 'critMediumBg', label: 'VTE中标签底色', desc: 'VTE 中危标签（白字）',
       def: '#B45309', contrastOn: '#FFFFFF', contrastLabel: '白字',
       presets: ['#B45309', '#C2410C', '#A16207', '#9A3412', '#92400E', '#B91C1C'],
       vars: function (hex) { return { '--crit-medium-bg': hex, '--crit-medium-ring': rgba(hex, 0.18) }; }
@@ -151,10 +151,10 @@
     return ITEMS.every(function (it) { return a[it.key] === b[it.key]; });
   }
 
-  // ================= 服务端（config/application.yml）=================
+  // ================= 服务端统一配色 =================
   function fetchServer() {
     return fetch(API, { cache: 'no-store' }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) throw new Error('读取失败');
       return r.json();
     }).then(function (body) { return sanitize(body && body.colors); });
   }
@@ -185,12 +185,12 @@
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (body) {
           if (r.status === 403 && !retried) {
-            var k = window.prompt((body && body.error ? body.error + '，' : '') + '请输入配色口令（config/application.yml 中 overview.theme.edit-key）');
+            var k = window.prompt((body && body.error ? body.error + '，' : '') + '请输入配色口令');
             if (k == null) throw new Error('已取消');
             setKey(k.trim());
             return putServer(theme, true);
           }
-          if (!r.ok) throw new Error((body && body.error) || ('HTTP ' + r.status));
+          if (!r.ok) throw new Error((body && body.error) || '保存失败，请重试');
           return sanitize(body.colors);
         });
       });
@@ -227,9 +227,9 @@
         + '<span class="tp-right">' + right + '</span></div>'
         + '<div class="tp-card-body">' + body + '</div></div>';
     };
-    return card('16', '彭光学', '男76岁', '<span class="tp-pill new">24h新收 07:35</span>', 'new', '昨日08:00~今日08:00 入科 · 肾功能不全 <span class="tp-crit">VTE高危</span>')
-      + card('08', '李明华', '男64岁', '<span class="tp-pill new">新收 10:20</span>', 'today-new', '今日00:00后入科 · 肺部感染')
-      + card('03', '陈康强', '男72岁', '<span class="tp-pill">入科27天</span><span class="tp-pill long">长程</span>', '', '其他病人 · 慢阻肺急性加重 <span class="tp-crit medium">VTE中</span>');
+    return card('16', '示例患者甲', '男76岁', '<span class="tp-pill new">24h新收 07:35</span>', 'new', '昨日08:00~今日08:00 入科 · 示例诊断 <span class="tp-crit">VTE高危</span>')
+      + card('08', '示例患者乙', '男64岁', '<span class="tp-pill new">今日新收 10:20</span>', 'today-new', '今日00:00后入科 · 示例诊断')
+      + card('03', '示例患者丙', '男72岁', '<span class="tp-pill">入科27天</span><span class="tp-pill long">长程</span>', '', '普通患者 · 示例诊断 <span class="tp-crit medium">VTE中</span>');
   }
 
   function buildPanel() {
@@ -267,7 +267,7 @@
           current = Object.assign({}, theme);
           persist(saved);
           apply(saved);
-          notify('配色已保存到服务器（config/application.yml），所有大屏统一生效');
+          notify('配色已保存，所有大屏统一生效');
           close(true);
         }).catch(function (err) {
           notify('配色保存失败：' + err.message);

@@ -44,7 +44,7 @@ class HandoverStoreTest {
   assertEquals(List.of("提醒"),out.warnings);
   assertTrue(out.reviewed);assertEquals("2026-11-21T11:00:00Z",out.reviewedAt);
   assertEquals("核对后的病情",out.reviewedSections.get("S现况"));
-  assertEquals("核对后草稿",out.reviewedDraft);
+  assertEquals("S现况\n核对后的病情",out.reviewedDraft);
  }
  @Test void expiredCacheIsIgnored(){
   MongoTemplate mongo=mock(MongoTemplate.class);
@@ -74,7 +74,7 @@ class HandoverStoreTest {
  @Test void saveReviewedKeepsModelSectionsAndWritesReviewedFields(){
   MongoTemplate mongo=mock(MongoTemplate.class);
   HandoverStore store=new HandoverStore(mongo,new ObjectMapper(),new HandoverConfig());
-  Document existing=new Document("_id","k").append("payload",Map.of("draft","模型稿","sections",Map.of("S现况","模型 [N1]")));
+  Document existing=new Document("_id","k").append("deptCode","d").append("patientId","p1").append("mrn","mrn").append("hisPid","his").append("from","f").append("to","t").append("expiresAt",new java.util.Date(System.currentTimeMillis()+60000)).append("payload",Map.of("draft","模型稿","sections",Map.of("S现况","模型 [N1]")));
   when(mongo.findOne(any(Query.class),eq(Document.class),eq("handoverDraft"))).thenReturn(existing);
   assertTrue(store.saveReviewed("k",Map.of("S现况","人工核对"),"人工核对草稿","mrn","his","p1","d","f","t","a"));
   ArgumentCaptor<Document> cap=ArgumentCaptor.forClass(Document.class);
@@ -83,6 +83,6 @@ class HandoverStoreTest {
   assertEquals("模型稿",payload.get("draft"));
   assertEquals("模型 [N1]",((Map<?,?>)payload.get("sections")).get("S现况"));
   assertEquals("人工核对",((Map<?,?>)payload.get("reviewedSections")).get("S现况"));
-  assertNotNull(payload.get("reviewedAt"));
+  assertNotNull(payload.get("reviewedAt"));assertEquals("S现况\n人工核对",payload.get("reviewedDraft"));
  }
 }

@@ -33,6 +33,15 @@ public class VteAssessmentService {
      * @return pid(hisPid) → 最新 VTE 评估；查询失败或功能未启用返回 null（表示“来源不可用”，不得当作 0）
      */
     public Map<String, RiskAssessment> findLatestByPatientGuids(Set<String> patientGuids) {
+        return findLatestByPatientGuids(patientGuids, Collections.emptyMap(), new Date());
+    }
+
+    /**
+     * 最新有效 VTE 评估：评估时间不得晚于 now，有入科时间时不得早于入科；
+     * 无效的最新记录跳过，回退上一条有效记录。
+     */
+    public Map<String, RiskAssessment> findLatestByPatientGuids(
+            Set<String> patientGuids, Map<String, Date> admissionByGuid, Date now) {
         if (!enabled) {
             return null;
         }
@@ -52,21 +61,23 @@ public class VteAssessmentService {
                 + "FROM view_his_vte WHERE patient_guid IN (" + placeholders + ") "
                 + "AND assess_date IS NOT NULL ORDER BY assess_date DESC";
         Map<String, RiskAssessment> latest = new LinkedHashMap<>();
+        Date asOf = now == null ? new Date() : now;
         try {
             jdbcTemplate.query(sql, ids.toArray(), rs -> {
                 String patientGuid = rs.getString("patient_guid");
-                if (!latest.containsKey(patientGuid)) {
-                    Timestamp timestamp = rs.getTimestamp("assess_date");
-                    Date assessDate = timestamp == null ? null : new Date(timestamp.getTime());
-                    String result = rs.getString("assess_result");
-                    latest.put(patientGuid, new RiskAssessment(
-                            normalizeVteLevel(result),
-                            result,
-                            rs.getString("assess_value"),
-                            assessDate,
-                            rs.getString("assess_name")
-                    ));
-                }
+                if (patientGuid == null || latest.containsKey(patientGuid)) return;
+                Timestamp timestamp = rs.getTimestamp("assess_date");
+                Date assessDate = timestamp == null ? null : new Date(timestamp.getTime());
+                Date admission = admissionByGuid == null ? null : admissionByGuid.get(patientGuid);
+                if (!PatientRiskService.isAssessTimeValid(assessDate, admission, asOf)) return;
+                String result = rs.getString("assess_result");
+                latest.put(patientGuid, new RiskAssessment(
+                        normalizeVteLevel(result),
+                        result,
+                        rs.getString("assess_value"),
+                        assessDate,
+                        rs.getString("assess_name")
+                ));
             });
         } catch (Exception ex) {
             // VTE 数据源异常：返回 null 让调用方把指标降级为“不可用”，而不是伪装成 0
@@ -76,19 +87,8 @@ public class VteAssessmentService {
         return latest;
     }
 
-    private String normalizeVteLevel(String result) {
-        if (result == null) {
-            return "unknown";
-        }
-        if (result.contains("高危")) {
-            return "high";
-        }
-        if (result.contains("中危")) {
-            return "medium";
-        }
-        if (result.contains("低危")) {
-            return "low";
-        }
-        return "unknown";
+    /** 与跌倒/压疮同一词表：高风险与高危都认，否定词修饰的高不判 high。 */
+    static String normalizeVteLevel(String result) {
+        return PatientRiskService.levelFromConclusion(result);
     }
 }

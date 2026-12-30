@@ -2,7 +2,7 @@
 
 ## 外部配置
 
-数据库信息不再硬编码；项目不再连接 DataCenter。部署时修改 JAR 同级的：
+数据库信息不再硬编码。SmartCare 为主库；DataCenter 为可选第二库（`mongo.center.database` 留空停用，隔离/抢救医嘱、检验等相关功能降级为不可用）。部署时修改 JAR 同级的：
 
 ```text
 config/application.yml
@@ -44,9 +44,11 @@ mongo:
 
 功能：
 
-- postMessage 握手：页面发送 `SmartCareReady`（2s×3 重试），宿主回传
-  `{type:'SmartCare', account, patient, token}`，取
-  `deptCode = patient.deptCode || patient.deptCode2`；兼容 HOSPITAL_CONTEXT
+- postMessage 握手：页面发送 `SmartCareReady` 并重试，宿主回传
+  `{type:'SmartCare', patient}`，页面只取
+  `deptCode = patient.deptCode || patient.deptCode2`；宿主即使下发
+  account/token，当前实现也不读取、不校验（待联调，见
+  `docs/科室概览-postMessage对接文档-v3.md`）；兼容 HOSPITAL_CONTEXT
   与旧式 `{deptCode}` 消息；`?deptCode=112` 仅供调试。
 - **布局总览（1920×1080 第一屏完整展示主内容）**：顶栏+KPI 合计约屏高 9%——
   左=科室名 + 班次时段胶囊 + 数据更新时间，右=交接模式/自动轮播/刷新/全屏/导出PDF；
@@ -121,8 +123,9 @@ mongo:
     失败时保留最后数据并标记。
 - 离线预览：`overview-demo.js` 仅在 `file://` 双击打开或追加 `?demo=1` 时加载
   （顶栏显示“演示数据”徽标）；经 http(s) 访问后端时该文件不参与渲染，可随部署删除。
-  演示数据由 `backend/target/gen_demo.py` 生成（含 16 条事件窗内「本班变化」样本，
-  与后端 ChangeItem 的 kind/label/detail/scope 口径一致）。
+  演示数据直接写在 `overview-demo.js` 内（合成数据，不含真实患者信息；
+  仓库内不存在 `gen_demo.py` 之类生成脚本），含事件窗内「本班变化」样本，
+  与后端 ChangeItem 的 kind/label/detail/scope 口径一致。
 
 接口（对齐需求文档 9.3 的 P0 子集）：
 
@@ -148,7 +151,7 @@ overview:
     type-field: type           # 设备类型字段：deviceBind 含 vent/crrt/monitor
     type-values: vent          # 只统计呼吸机
     mode-codes: param_HuXiMoShi,param_vent_mode   # 呼吸机模式参数码（bedside.strVal）
-    capture-window-hours: 24   # 固定呼吸机判定窗：bedside 近 N 小时有采集即计为在用
+    capture-window-hours: 24   # 固定呼吸机判定窗（默认值 24）：bedside 近 N 小时有采集即计为在用；本地历史快照联调如临时放宽，生产必须改回 24
   departure:
     time-fields: icuDischargeTime,dischargeTime
 risk:
@@ -195,14 +198,7 @@ risk:
 
 ## 四道关验证（上线前必跑）
 
-`backend/target/verify.py` 对运行中的服务做**独立重算**核对（不复用后端代码，直接查源库）：
-
-```powershell
-# 1) 连本机快照库启动（仅测试环境）
-.\backend\target\dev-start.ps1
-# 2) 跑四道关
-python -X utf8 backend\target\verify.py
-```
+四道关为上线前人工核对清单（仓库内不存在 `verify.py` 自动脚本，不要按脚本路径找）：连本机快照库启动服务后，逐项用独立查询（不复用后端代码，直接查源库）核对。
 
 | 关 | 核对内容 |
 | --- | --- |
@@ -238,11 +234,11 @@ python -X utf8 backend\target\verify.py
 - 大屏前端重构为浅色紧凑交班工作台：顶栏+KPI 单行横条（约屏高 9%）、空床半高虚线卡、
   右侧「今日交班重点待办 + 床位速览」双面板、「本班变化」工具栏按钮弹窗；
   评分变化/离科/危急值等 8 类事件的演示数据与后端 ChangeItem 口径逐字段对齐。
-- Lombok 升级 1.18.42 并显式声明注解处理器，支持在 JDK 15–25 下构建。
+- Lombok 版本以 `backend/pom.xml` 为准（当前 1.18.48）并显式声明注解处理器。
 
 ## 构建与部署
 
-要求 JDK 15+（本机以 JDK 25 验证编译，Lombok 配置兼容 JDK 15）、Maven 3.8+：
+要求 JDK 15+、Maven 3.8+（Lombok 版本见 `backend/pom.xml`）：
 
 ```bash
 cd backend
@@ -250,7 +246,7 @@ chmod +x build.sh
 ./build.sh
 ```
 
-构建完成后，将整个 `target` 目录复制到服务器。先修改：
+`build.sh` 构建后在 `target/` 生成 `start.sh` 并复制配置示例。构建完成后，将整个 `target` 目录复制到服务器。先修改：
 
 ```text
 target/config/application.yml
@@ -305,7 +301,7 @@ overview:
 
 ### AI 交班个性化趋势（预览版）
 
-在 AI 交班页面选择患者并点击“生成个性化图表”。读取最近 24 小时且不早于本次入科的床旁数据，AI 根据诊断与近期病程从有数据的指标中推荐，医护可自行勾选；推荐失败会明确显示默认指标。时间轴与昨日 08:00 至今日 08:00 的交班草稿时段不同。每条曲线使用独立纵轴，点为实际记录；体征连线仅作视觉提示，超过两小时的间隔不连线。检验按本次住院 `hisPid` 关联，以报告审核时间显示，并保留原始结果状态；当前仅映射血小板、胆红素、肌酐和乳酸，缺少项目或数据不代表正常。入量和出量为当天累计值（mL），可能跨日重置，不加总为交班时段量。用药按实际候选执行记录分组，AI 参考诊断、最近最多 6 份病程（每份前 1800 字）、每项最近 8 条指标和最多 8 条用药操作，推荐关键药物及理由；可手动调整，推荐失败时不会默认选择药物。图表以真实操作时间推导开始、暂停、恢复、停止的区间，缺少或矛盾的操作以待核对显示，并保留执行和 HIS 原始状态。只检索图表起点前 30 天且不早于本次入科的起始记录，更早开始的用药可能遗漏；区间不证明实际给药、剂量或疗效。
+在 AI 交班页面选择患者并点击“生成个性化图表”。读取最近 24 小时且不早于本次入科的床旁数据，AI 根据诊断与近期病程从有数据的指标中推荐，医护可自行勾选；推荐失败会明确显示默认指标。时间轴与昨日 08:00 至今日 08:00 的交班草稿时段不同。每条曲线使用独立纵轴，点为实际记录；体征连线仅作视觉提示，超过两小时的间隔不连线。检验按本次住院 `hisPid` 关联，以报告审核时间显示，结果状态只接受已审核/已发布白名单（缺失或已取消/作废过滤并提示），同项目多编码同时刻按优先级去重，超出合理范围的数值标记可疑不绘图；当前仅映射血小板、胆红素、肌酐和乳酸，缺少项目或数据不代表正常。入量和出量为当天累计值（mL），可能跨日重置，不加总为交班时段量。用药按实际候选执行记录分组，AI 参考诊断、最近最多 6 份病程（每份前 1800 字）、每项最近 8 条指标和最多 8 条用药操作，推荐关键药物及理由；可手动调整，推荐失败时不会默认选择药物。图表以真实操作时间推导开始、暂停、恢复、停止的区间，缺少或矛盾的操作以待核对显示，并保留执行和 HIS 原始状态。只检索图表起点前 30 天且不早于本次入科的起始记录，更早开始的用药可能遗漏；区间不证明实际给药、剂量或疗效。
 
 该功能仅供交班参考，并非床旁监护或诊疗决策；上线前应使用院内测试数据核对数据字段、单位、患者住院关联、时间和模型效果，由医护结合原系统复核。服务沿用院内网络和现有接口，应由医院控制部署网络的访问范围，避免患者数据泄露。没有使用真实患者数据进行本地验证。
 

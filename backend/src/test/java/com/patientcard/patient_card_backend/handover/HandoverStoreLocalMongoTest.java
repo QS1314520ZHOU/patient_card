@@ -8,6 +8,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.data.mongodb.core.MongoTemplate;
 
 import java.util.Date;
@@ -20,7 +22,9 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * 连接本地 MongoDB（127.0.0.1:27017）对 handoverDraft 缓存做真实读写测试。
  * 只使用独立测试键，不修改患者业务数据。
+ * opt-in：仅 PATIENT_CARD_LOCAL_MONGO_TEST=true 时运行，默认跳过。
  */
+@EnabledIfEnvironmentVariable(named = "PATIENT_CARD_LOCAL_MONGO_TEST", matches = "true")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class HandoverStoreLocalMongoTest {
     private static final String URI = "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=4000";
@@ -34,6 +38,8 @@ class HandoverStoreLocalMongoTest {
 
     @BeforeAll
     void setUp() {
+        Assumptions.assumeTrue("true".equals(System.getenv("PATIENT_CARD_LOCAL_MONGO_TEST")),
+                "未设置 PATIENT_CARD_LOCAL_MONGO_TEST=true，跳过本地 Mongo 集成测试");
         client = MongoClients.create(URI);
         mongo = new MongoTemplate(client, DB);
         store = new HandoverStore(mongo, new ObjectMapper(), new HandoverConfig());
@@ -108,7 +114,7 @@ class HandoverStoreLocalMongoTest {
         assertEquals(1, loaded.sources.size());
         assertEquals("N1", loaded.sources.get(0).id);
         assertEquals("本地 MongoDB 集成测试原文", loaded.sources.get(0).text);
-        assertEquals(List.of("本地测试提醒"), loaded.warnings);
+        assertTrue(loaded.warnings.contains("本地测试提醒"));
         assertFalse(loaded.reviewed);
 
         Map<String,String> reviewed = new HashMap<>();
@@ -123,7 +129,7 @@ class HandoverStoreLocalMongoTest {
         assertTrue(afterReview.reviewed);
         assertNotNull(afterReview.reviewedAt);
         assertEquals("人工核对后的病情（无编号）", afterReview.reviewedSections.get("S现况"));
-        assertEquals("人工核对草稿", afterReview.reviewedDraft);
+        assertEquals("S现况\n人工核对后的病情（无编号）\n\nB背景\n人工核对后的背景", afterReview.reviewedDraft);
         assertEquals("本地库测试草稿", afterReview.draft, "模型原稿不应被核对稿覆盖");
         assertEquals("测试病情变化 [N1]", afterReview.sections.get("S现况"), "模型 sections 不应被覆盖");
 

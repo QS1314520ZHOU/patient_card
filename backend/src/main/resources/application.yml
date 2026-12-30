@@ -58,7 +58,7 @@ overview:
     crit-medium-bg: "#B45309" # VTE中标签底色，白字
     long-bg: "#FDE68A"      # 长程标签底色
     long-tx: "#7C2D12"      # 长程标签文字
-    edit-key: ""            # 非空时保存配色需输入此口令
+    edit-key: ""  # 空=禁用保存配色（fail-closed），部署时在 config/application.yml 设置
     config-file: ""         # 留空自动定位 JAR 同级 config/application.yml
   refresh-seconds: 60
   snapshot-ttl-seconds: 600
@@ -113,3 +113,8 @@ handover:
   bqdm-by-dept: {}
   # ISBAR / AI 结论入库缓存有效期（分钟）；命中后直接返回并提示缓存
   cache-ttl-minutes: 720
+
+# CORS：默认仅 localhost/127.0.0.1；宿主跨源时设环境变量 PATIENT_CARD_ALLOWED_ORIGINS（逗号分隔）
+patient-card:
+  cors:
+    allowed-origins: ${PATIENT_CARD_ALLOWED_ORIGINS:}

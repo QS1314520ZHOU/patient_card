@@ -25,6 +25,8 @@ public class ChangeItem {
     private String source;
     /** both | doctor | nurse */
     private String scope;
+    /** 其他占床标记（离科后仍带标识供交班识别） */
+    private Boolean opo;
 
     public ChangeItem() {
     }

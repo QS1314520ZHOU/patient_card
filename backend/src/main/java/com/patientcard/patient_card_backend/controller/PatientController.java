@@ -1,12 +1,9 @@
 package com.patientcard.patient_card_backend.controller;
 
 import com.patientcard.patient_card_backend.model.ConfigBed;
-import com.patientcard.patient_card_backend.model.Department;
 import com.patientcard.patient_card_backend.model.OrderAlertKeywordConfig;
 import com.patientcard.patient_card_backend.model.patient.Patient;
 import com.patientcard.patient_card_backend.repository.ConfigBedRepository;
-import com.patientcard.patient_card_backend.repository.DepartmentRepository;
-import com.patientcard.patient_card_backend.repository.PatientRepository;
 import com.patientcard.patient_card_backend.service.OrderAlertConfigService;
 import com.patientcard.patient_card_backend.service.PatientRiskService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,20 +11,23 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import javax.servlet.http.HttpServletResponse;
 import java.util.List;
+import java.util.Map;
 
+/**
+ * 患者卡片接口。legacy 全量端点（GET /api/patients、/{id}、/by-status、
+ * /by-dept、/by-dept-status、/departments/list）已删除：static/frontend/docs
+ * 均无调用（前端只用 dashboard 与 config-beds），全量患者列表不应无条件暴露。
+ * 本体鉴权为宿主 SSO 联调项，此处不自建登录体系；响应一律 no-store。
+ */
 @RestController
 @RequestMapping("/api/patients")
-@CrossOrigin
 public class PatientController {
-
-    @Autowired
-    private PatientRepository patientRepository;
-
-    @Autowired
-    private DepartmentRepository departmentRepository;
 
     @Autowired
     private ConfigBedRepository configBedRepository;
@@ -53,36 +53,22 @@ public class PatientController {
     @Value("${mongo.collections.patient:patient}")
     private String patientCollection;
 
-    @GetMapping
-    public List<Patient> getAllPatients() {
-        return patientRepository.findAll();
-    }
-
-    @GetMapping("/{id}")
-    public Patient getPatientById(@PathVariable String id) {
-        return patientRepository.findById(id).orElse(null);
-    }
-
-    @GetMapping("/departments/list")
-    public List<Department> getDepartments() {
-        return departmentRepository.findAll();
+    private static void noStore(HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
     }
 
     @GetMapping("/config-beds/{deptCode}")
-    public List<ConfigBed> getConfigBedsByDeptCode(@PathVariable String deptCode) {
-        return configBedRepository.findByDeptCode(deptCode);
-    }
-
-    @GetMapping("/by-dept/{deptCode}")
-    public List<Patient> getPatientsByDeptCode(@PathVariable String deptCode) {
-        return patientRepository.findByDeptCode(deptCode);
+    public List<ConfigBed> getConfigBedsByDeptCode(@PathVariable String deptCode,
+                                                   HttpServletResponse response) {
+        noStore(response);
+        return configBedRepository.findByDeptCode(deptCode.trim());
     }
 
     /**
      * 患者卡片专用接口：科室只匹配 deptCode，患者状态固定 admitted。
      */
     @GetMapping("/dashboard/{deptCode}")
-    public List<Patient> getDashboardPatients(@PathVariable String deptCode, javax.servlet.http.HttpServletResponse response) {
+    public List<Patient> getDashboardPatients(@PathVariable String deptCode, HttpServletResponse response) {
         List<Patient> patients = mongoTemplate.find(
                 new Query(Criteria.where("deptCode").is(deptCode.trim()).and("status").is("admitted")),
                 Patient.class,
@@ -94,34 +80,32 @@ public class PatientController {
         cardSupportService.enrich(patients);
         cardFluidService.enrich(patients, deptCode.trim());
         response.setHeader("X-Server-Time", java.time.Instant.now().toString());
-        response.setHeader("Cache-Control", "no-store");
+        noStore(response);
         return patients;
     }
 
-    @GetMapping("/by-status/{status}")
-    public List<Patient> getPatientsByStatus(@PathVariable String status) {
-        return patientRepository.findByStatus(status);
-    }
-
-    @GetMapping("/by-dept-status/{deptCode}/{status}")
-    public List<Patient> getPatientsByDeptCodeAndStatus(
-            @PathVariable String deptCode,
-            @PathVariable String status
-    ) {
-        // 兼容旧地址，但患者状态仍固定为 admitted。
-        return patientRepository.findByDeptCodeAndStatus(deptCode.trim(), "admitted");
-    }
-
     @GetMapping("/order-alert-config/{deptCode}")
-    public List<OrderAlertKeywordConfig> getOrderAlertConfig(@PathVariable String deptCode) {
-        return orderAlertConfigService.getByDeptCode(deptCode);
+    public ResponseEntity<?> getOrderAlertConfig(@PathVariable String deptCode,
+                                                 HttpServletResponse response) {
+        noStore(response);
+        try {
+            return ResponseEntity.ok(orderAlertConfigService.getByDeptCode(deptCode));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", ex.getMessage()));
+        }
     }
 
     @PutMapping("/order-alert-config/{deptCode}")
-    public List<OrderAlertKeywordConfig> saveOrderAlertConfig(
+    public ResponseEntity<?> saveOrderAlertConfig(
             @PathVariable String deptCode,
-            @RequestBody List<OrderAlertKeywordConfig> configs
+            @RequestBody List<OrderAlertKeywordConfig> configs,
+            HttpServletResponse response
     ) {
-        return orderAlertConfigService.saveByDeptCode(deptCode, configs);
+        noStore(response);
+        try {
+            return ResponseEntity.ok(orderAlertConfigService.saveByDeptCode(deptCode, configs));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", ex.getMessage()));
+        }
     }
 }

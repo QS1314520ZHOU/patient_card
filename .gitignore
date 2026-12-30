@@ -28,3 +28,10 @@ Thumbs.db
 
 # Local implementation and synthetic browser verification
 /work/
+node_modules/
+*.bak
+config/application.yml
+*.pem
+*.key
+*.p12
+coverage/

@@ -4,9 +4,10 @@
   const dlg=$('aiHandoverDialog'), select=$('aiPatient'), draft=$('aiDraft'), status=$('aiStatus'), warnings=$('aiWarnings'), sources=$('aiSources');
   let sectionEditors=[],brief=true,draftDirty=false,evidenceSources=[],generatedAsOf='',progressTimer=null;
   let generation=0, currentDept='',currentPatientKey='', controller=null, chartController=null;
+  let reviewedConfirmed=false,currentOther=false;
   function resizeDraft(){draft.style.height='auto';draft.style.height=(draft.scrollHeight+2)+'px';}
   function clear(){
-    draftDirty=false;brief=true;sectionEditors=[];generatedAsOf='';
+    draftDirty=false;brief=true;sectionEditors=[];generatedAsOf='';reviewedConfirmed=false;
     $('aiBrief').replaceChildren();$('aiRawRecords').replaceChildren();$('aiSourcePanel').open=false;
     updateBrief();$('aiSections').replaceChildren();$('aiIdentity').replaceChildren();$('aiWindow').textContent='';
     draft.value='';draft.style.height='';warnings.replaceChildren();sources.replaceChildren();
@@ -18,14 +19,25 @@
   function cancel(){generation++;if(controller)controller.abort();controller=null;if(chartController)chartController.abort();chartController=null;stopProgress();}
   function state(){return window.patientCardHandoverContext ? window.patientCardHandoverContext() : {deptCode:'',patients:[]};}
   function valid(dept,id,serial){const ctx=state();return dlg.open&&serial===generation&&dept===ctx.deptCode&&id===select.value&&ctx.patients.some(p=>String(p.id)===id&&patientKey(p)===currentPatientKey);}
-  const patientKey=p=>JSON.stringify([p.id,p.name,p.bed,p.encounter]);
-  function rememberPatient(){const p=state().patients.find(p=>String(p.id)===select.value);currentPatientKey=p?patientKey(p):'';}
+  const isOtherPatient=p=>!!(p&&(p.other||p.opo||p.isOpo||p.group==='其他'||p.medicalGroup==='其他'));
+  const patientKey=p=>JSON.stringify([p.id,p.name,p.bed,p.encounter,isOtherPatient(p)]);
+  function rememberPatient(){const p=state().patients.find(p=>String(p.id)===select.value);currentPatientKey=p?patientKey(p):'';currentOther=isOtherPatient(p);}
   function invalidateContext(){cancel();clear();select.disabled=true;$('aiLoad').disabled=true;$('aiGenerate').disabled=true;$('aiChartGenerate').disabled=true;$('aiSaveReviewed').disabled=true;status.textContent='科室、患者或住院信息已变化，旧资料已清除，请关闭后重新打开。';}
   function ensureContext(){if(!valid(currentDept,select.value,generation)){invalidateContext();return false;}return true;}
   window.addEventListener('patient-card-context-changed',()=>{if(dlg.open)ensureContext();});
   const contextError=message=>['患者住院或入科信息已改变，请重新打开','当前科室中找不到有效的在科患者或住院号','缺少住院时间，无法安全限定本次住院范围'].includes(message);
   function renderWarnings(items){warnings.replaceChildren();if(!items||!items.length)return;const box=document.createElement('details'),summary=document.createElement('summary');summary.textContent='数据提醒（'+items.length+'）';box.append(summary);items.forEach(t=>{const p=document.createElement('p');p.textContent='• '+t;box.append(p);});warnings.append(box);}
-  const formatTime = value => value ? String(value).replace('T',' ').slice(0,16) : '时间未知';
+  const shanghaiFmt=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+  const formatTime = value => {
+    if(!value)return '时间未知';
+    const text=String(value).trim();
+    if(/(Z|[+-]\d{2}:?\d{2})$/.test(text)){
+      const date=new Date(text);
+      if(!Number.isNaN(date.getTime()))return shanghaiFmt.format(date).replace(/\//g,'-');
+    }
+    return text.replace('T',' ').slice(0,16);
+  };
+  const formatIdentityValue = value => /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(String(value||'')) ? formatTime(value) : value;
   const stripCitations = text => String(text||'').replace(/\[[A-Z]\d+(?:\s*[-–—~～至]\s*[A-Z]?\d+)?\]/g,'').replace(/[（(][\s]*[）)]/g,'').replace(/[ \t]{2,}/g,' ').replace(/[ \t]+\n/g,'\n').trim();
   const CITATION_RE=/\[([A-Z]\d+)\]/g;
 
@@ -57,7 +69,7 @@
         entry.id='ai-source-'+s.id;entry.className='ai-timeline-entry';header.className='ai-timeline-entry-head';kind.className='ai-timeline-kind';kind.textContent=s.kind||'资料';title.className='ai-timeline-title';title.textContent=s.title||'';header.append(kind,title);
         if(!s.window&&s.time&&window&&window.to){const flag=document.createElement('span');flag.className='ai-timeline-flag stale';flag.textContent=s.time>=window.to?'窗口后补充':'窗口前背景';header.append(flag);}
         if(s.window){const flag=document.createElement('span');flag.className='ai-timeline-flag';flag.textContent='交班时段';header.append(flag);}
-        if(s.stale){const flag=document.createElement('span');flag.className='ai-timeline-flag stale';flag.textContent='超过4小时';header.append(flag);}
+        if(s.stale){const flag=document.createElement('span');flag.className='ai-timeline-flag stale';flag.textContent='已过期';header.append(flag);}
         if(s.excerpted){const flag=document.createElement('span');flag.className='ai-timeline-flag stale';flag.textContent='模型仅使用前 '+s.sentChars+' 字';header.append(flag);}
         if(generated&&!sent){const flag=document.createElement('span');flag.className='ai-timeline-flag stale';flag.textContent='未送入 AI';header.append(flag);}
         entry.append(header);const text=String(s.text||'').trim();value.className='ai-timeline-value';
@@ -222,7 +234,7 @@
       box.className='raw-group';box.open=false;
       summary.textContent=kind+' · '+items.length+' 条'+(!items.length?'（未读取到）':'');
       box.append(summary);
-      shown.forEach(s=>{const row=document.createElement('div');row.className='raw-row';const name=document.createElement('strong'),value=document.createElement('span'),time=document.createElement('small');name.textContent=s.title||kind;value.textContent=s.text||'未提供';time.textContent=formatTime(s.time)+(s.stale?' · 超过4小时':'')+' · '+(s.window?'交班时段':s.time&&s.time>=data.to?'窗口后补充':'窗口前背景');row.append(name,value,time);box.append(row);});
+      shown.forEach(s=>{const row=document.createElement('div');row.className='raw-row';const name=document.createElement('strong'),value=document.createElement('span'),time=document.createElement('small');name.textContent=s.title||kind;value.textContent=s.text||'未提供';time.textContent=formatTime(s.time)+(s.stale?' · 已过期':'')+' · '+(s.window?'交班时段':s.time&&s.time>=data.to?'窗口后补充':'窗口前背景');row.append(name,value,time);box.append(row);});
       if(items.length>shown.length){const more=document.createElement('div');more.className='raw-more';more.textContent='其余 '+(items.length-shown.length)+' 条';box.append(more);}
       root.append(box);
     });
@@ -248,7 +260,7 @@
   $('aiViewBrief').addEventListener('click',()=>{brief=true;updateBrief();});
 
   function renderContext(data){
-    $('aiIdentity').textContent='I 身份 · '+Object.entries(data.identity||{}).map(([k,v])=>k+'：'+v).join(' · ');
+    $('aiIdentity').textContent='I 身份 · '+Object.entries(data.identity||{}).map(([k,v])=>k+'：'+formatIdentityValue(v)).join(' · ')+(currentOther?' · 其他':'');
     generatedAsOf=data.asOf||'';
     $('aiWindow').textContent=formatTime(data.from)+' — '+formatTime(data.to)+' · 截至 '+formatTime(data.asOf);
   }
@@ -288,9 +300,9 @@
         // Default: store display text as new raw (citations no longer required in editor).
         // Restore citations for unchanged lines from previous raw.
         input.dataset.raw=mergeRawOnEdit(prevRaw,prevDisplay);
-        draftDirty=true;syncHeading();$('aiConfirmed').textContent='';
+        draftDirty=true;reviewedConfirmed=false;syncHeading();$('aiConfirmed').textContent='';
         $('aiConfirm').disabled=!sectionEditors.some(e=>stripCitations(e.input.dataset.raw||e.input.value).trim());
-        $('aiSaveReviewed').disabled=!sectionEditors.some(e=>stripCitations(e.input.dataset.raw||e.input.value).trim());
+        $('aiSaveReviewed').disabled=true;
       });
       box.append(heading,input);$('aiSections').append(box);
       sectionEditors.push({title,box,input});
@@ -351,8 +363,10 @@
       if(generate){
         renderSections(data);
         draft.value=data.draft||'';resizeDraft();
-        $('aiConfirm').disabled=!draft.value;
-        $('aiSaveReviewed').disabled=!sectionEditors.length;
+        $('aiConfirm').disabled=!sectionEditors.length;
+        reviewedConfirmed=!!data.reviewedAt;
+        $('aiSaveReviewed').disabled=!reviewedConfirmed;
+        if(reviewedConfirmed)$('aiConfirmed').textContent='已加载核对稿';
         $('aiRefresh').disabled=false;
         const parts=[];
         if(data.fromCache)parts.push('已从数据库缓存读取');
@@ -373,6 +387,7 @@
 
   async function saveReviewed(){
     if(!ensureContext())return;
+    if(!reviewedConfirmed){status.textContent='请先逐节核对并点「标记已核对」，再保存核对稿。';return;}
     const sections=collectSections();
     if(!Object.keys(sections).length){status.textContent='没有可保存的 ISBAR 内容。';return;}
     const ctx=state(),dept=ctx.deptCode,id=select.value;
@@ -385,7 +400,7 @@
       $('aiConfirmed').textContent='核对稿已保存';
       status.textContent='核对稿已保存 · '+formatTime(data.reviewedAt||new Date().toISOString());
     }catch(e){status.textContent=e.message||'核对稿保存失败';}
-    finally{$('aiSaveReviewed').disabled=false;}
+    finally{$('aiSaveReviewed').disabled=!reviewedConfirmed;}
   }
 
   const chartDate = n => new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(n));
@@ -410,7 +425,7 @@
     function draw(){
       plot.replaceChildren();const picked=metrics.filter(t=>selected.has(t.id)),pickedDrugs=drugs.filter(d=>selectedDrugs.has(d.id));
       const metricHeader=el('div','trend-group-label');metricHeader.append(el('span',null,'体征、检验与出入量'));plot.append(metricHeader,axis());
-      picked.forEach(t=>{const pts=(t.points||[]).filter(p=>Number.isFinite(p.time)&&Number.isFinite(p.value)&&p.time>=data.from&&p.time<=data.to).sort((a,b)=>a.time-b.time);if(!pts.length)return;const wrap=el('section','trend-track'),row=el('div','trend-track-row'),info=el('div','trend-track-label'),last=pts[pts.length-1];const vals=pts.map(p=>p.value),lo=Math.min(...vals),hi=Math.max(...vals);const latest=el('span','trend-latest');latest.append(el('span','latest-value',String(last.value)),el('span','latest-unit',t.unit));info.append(el('strong',null,t.label),latest,el('span','trend-meta',(lo===hi?lo:lo+'–'+hi)+' · '+t.kind)); const graph=pointPlot(t,pts);graph.setAttribute('role','img');graph.setAttribute('aria-label',t.label);row.append(info,graph);const lines=pts.slice().reverse().map(p=>chartDate(p.time)+'  '+p.value+' '+t.unit+(p.rawStatus?' · '+p.rawStatus:''));row.append(details(pts.length+' 条',lines));wrap.append(row);plot.append(wrap);});
+      picked.forEach(t=>{const allPts=(t.points||[]).filter(p=>Number.isFinite(p.time)&&Number.isFinite(p.value)&&p.time>=data.from&&p.time<=data.to).sort((a,b)=>a.time-b.time);const pts=allPts.filter(p=>!p.artifact);if(!pts.length&&!allPts.length)return;const wrap=el('section','trend-track'),row=el('div','trend-track-row'),info=el('div','trend-track-label'),last=pts[pts.length-1];const vals=pts.map(p=>p.value),lo=vals.length?Math.min(...vals):null,hi=vals.length?Math.max(...vals):null;const latest=el('span','trend-latest');if(last)latest.append(el('span','latest-value',String(last.value)),el('span','latest-unit',t.unit));else latest.append(el('span','latest-value','无可用值'));info.append(el('strong',null,t.label),latest,el('span','trend-meta',(lo===null?'仅可疑值':lo===hi?lo:lo+'–'+hi)+' · '+t.kind)); const graph=pts.length?pointPlot(t,pts):el('div','trend-plot-cell');graph.setAttribute('role','img');graph.setAttribute('aria-label',t.label);row.append(info,graph);const lines=allPts.slice().reverse().map(p=>chartDate(p.time)+'  '+p.value+' '+t.unit+(p.artifact?' · 可疑值，未绘图':'')+(p.rawStatus?' · '+p.rawStatus:''));row.append(details(allPts.length+' 条',lines));wrap.append(row);plot.append(wrap);});
       const header=el('div','trend-group-label drug-label');header.append(el('span',null,'关键用药'));
       const legend=el('details','drug-legend'),legendTitle=el('summary',null,'图例'),legendBody=el('div','drug-legend-body');legend.append(legendTitle,legendBody);
       [['start','开始'],['stop','结束'],['up','上调'],['down','下调'],['pause','暂停'],['resume','恢复'],['bolus','快推'],['remaining','剩余'],['frequent','频繁']].forEach(([kind,label])=>{const item=el('div','drug-legend-item');item.append(el('span','drug-symbol '+kind),el('span',null,label));legendBody.append(item);});
@@ -446,7 +461,7 @@
     }catch(e){if(valid(dept,id,serial)&&e.name!=='AbortError')$('aiChartStatus').textContent=e.message||'图表读取失败';}finally{if(chartController===active){chartController=null;$('aiChartGenerate').disabled=false;}}
   }
   $('aiChartGenerate').addEventListener('click',loadChart);
-  $('btnAiHandover').addEventListener('click',()=>{cancel();clear();const ctx=state();currentDept=ctx.deptCode;select.disabled=false;select.replaceChildren();const bedCollator=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'});const patients=ctx.patients.map((p,i)=>({p,i})).sort((a,b)=>{const x=String(a.p.bed||'').trim(),y=String(b.p.bed||'').trim();if(!x||!y)return x===y?a.i-b.i:x?-1:1;return bedCollator.compare(x,y)||a.i-b.i;}).map(x=>x.p);patients.forEach(p=>{if(!p.id)return;const opt=document.createElement('option');opt.value=String(p.id);opt.textContent=(p.bed?String(p.bed)+'床 · ':'')+(p.name||'未命名患者');select.append(opt);});if(!ctx.deptCode||!select.options.length)status.textContent='当前科室没有可选患者。';rememberPatient();dlg.showModal();});
+  $('btnAiHandover').addEventListener('click',()=>{cancel();clear();const ctx=state();currentDept=ctx.deptCode;select.disabled=false;select.replaceChildren();const bedCollator=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'});const patients=ctx.patients.map((p,i)=>({p,i})).sort((a,b)=>{const x=String(a.p.bed||'').trim(),y=String(b.p.bed||'').trim();if(!x||!y)return x===y?a.i-b.i:x?-1:1;return bedCollator.compare(x,y)||a.i-b.i;}).map(x=>x.p);patients.forEach(p=>{if(!p.id)return;const opt=document.createElement('option');opt.value=String(p.id);opt.textContent=(p.bed?String(p.bed)+'床 · ':'')+(p.name||'未命名患者')+(isOtherPatient(p)?' · 其他':'');select.append(opt);});if(!ctx.deptCode||!select.options.length)status.textContent='当前科室没有可选患者。';rememberPatient();dlg.showModal();});
   $('aiClose').addEventListener('click',()=>dlg.close());dlg.addEventListener('close',()=>{cancel();clear();select.replaceChildren();currentDept='';$('aiLoad').disabled=false;$('aiGenerate').disabled=false;});
   let lastWidth=0;if(window.ResizeObserver)new ResizeObserver(entries=>{const width=entries[0].contentRect.width;if(width!==lastWidth){lastWidth=width;if(dlg.open)resizeDraft();}}).observe(draft);
   select.addEventListener('change',()=>{cancel();clear();rememberPatient();$('aiLoad').disabled=false;$('aiGenerate').disabled=false;});
@@ -454,6 +469,6 @@
   $('aiGenerate').addEventListener('click',()=>run(true,false));
   $('aiRefresh').addEventListener('click',()=>run(true,true));
   $('aiSaveReviewed').addEventListener('click',saveReviewed);
-  draft.addEventListener('input',()=>{draftDirty=true;resizeDraft();$('aiConfirmed').textContent='';$('aiConfirm').disabled=!draft.value.trim();});
-  $('aiConfirm').addEventListener('click',()=>{if(!ensureContext())return;$('aiConfirmed').textContent='已核对（仅本页；未保存、未签署）';});
+  draft.addEventListener('input',()=>{draftDirty=true;reviewedConfirmed=false;resizeDraft();$('aiConfirmed').textContent='';$('aiSaveReviewed').disabled=true;$('aiConfirm').disabled=!sectionEditors.length&&!draft.value.trim();});
+  $('aiConfirm').addEventListener('click',()=>{if(!ensureContext())return;if(!sectionEditors.some(e=>stripCitations(e.input.dataset.raw||e.input.value).trim())){status.textContent='没有可核对的 ISBAR 内容。';return;}reviewedConfirmed=true;$('aiSaveReviewed').disabled=false;$('aiConfirmed').textContent='已核对（仅本页标记；保存后才入库，未签署）';});
 })();

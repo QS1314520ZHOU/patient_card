@@ -25,7 +25,21 @@ public final class NoteParser {
         try {return LocalDateTime.of(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)), Integer.parseInt(m.group(4)), Integer.parseInt(m.group(5)), m.group(6)==null?0:Integer.parseInt(m.group(6)));}
         catch (DateTimeException|NumberFormatException e) {return null;}
     }
+    public static final class Report {
+        public final List<Note> notes; public final int skipped; public final int duplicates;
+        Report(List<Note> notes,int skipped,int duplicates){this.notes=notes;this.skipped=skipped;this.duplicates=duplicates;}
+    }
     public static List<Note> parse(byte[] bytes,String mrn,String bqdm,int maxDocs,int maxBody) {
+        return parseWithReport(bytes,mrn,bqdm,maxDocs,maxBody).notes;
+    }
+    /**
+     * A structurally bad row (missing/blank/oversized body) is skipped and
+     * counted, so one bad row cannot sink the batch. Identity fields are
+     * different: a BLH/BQDM mismatch still rejects the whole response,
+     * because the batch can no longer be trusted to belong to this patient.
+     * Exact duplicate notes are de-duplicated and counted.
+     */
+    public static Report parseWithReport(byte[] bytes,String mrn,String bqdm,int maxDocs,int maxBody) {
         ObjectMapper mapper=new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
         try {
             if (mrn == null || mrn.isBlank() || bqdm == null) throw new IllegalArgumentException();
@@ -35,14 +49,18 @@ public final class NoteParser {
             if(root==null||!root.isObject()||!(root.path("code").isIntegralNumber()||root.path("code").isTextual())||!"0".equals(root.path("code").asText())||!root.path("data").isArray())throw new IllegalArgumentException();
             if(root.path("data").size()>maxDocs)throw new IllegalArgumentException();
             List<Note> notes=new ArrayList<>();
+            Set<String> seen=new HashSet<>();
+            int skipped=0,duplicates=0;
             for(JsonNode row:root.path("data")) {
-                if(!row.isObject() || !row.path("BLH").isTextual() || !mrn.equals(row.path("BLH").asText()) || !row.path("BQDM").isTextual() || (bqdm != null && !bqdm.isBlank() && !bqdm.equals(row.path("BQDM").asText())) || !row.path("WBNR").isTextual()) throw new IllegalArgumentException();
-                String body=row.path("WBNR").asText(); if(body.isBlank()||body.length()>maxBody)throw new IllegalArgumentException();
+                if(!row.isObject() || !row.path("BLH").isTextual() || !mrn.equals(row.path("BLH").asText()) || !row.path("BQDM").isTextual() || (!bqdm.isBlank() && !bqdm.equals(row.path("BQDM").asText()))) throw new IllegalArgumentException();
+                if(!row.path("WBNR").isTextual()){skipped++;continue;}
+                String body=row.path("WBNR").asText(); if(body.isBlank()||body.length()>maxBody){skipped++;continue;}
                 String type=row.path("MBKMC").isTextual()?row.path("MBKMC").asText():"文书类型待核对";
                 if(type.length()>200)type=type.substring(0,200);
+                if(!seen.add(type+"\u0000"+body)){duplicates++;continue;}
                 notes.add(new Note(type,body,headerTime(body)));
             }
-            return notes;
+            return new Report(notes,skipped,duplicates);
         } catch(Exception e) {throw new IllegalArgumentException("病程响应格式、范围或患者归属校验失败");}
     }
     /** Port of the sepsis adapter: only normalize raw CR/LF/TAB and invalid backslash escapes inside WBNR. */

@@ -14,6 +14,15 @@
     <div class="state-copy">请刷新页面重试</div>
   </div>
 
+  <div class="state-panel" *ngIf="selectedDepartmentCode && !loading && !errorMessage && patients.length === 0">
+    <div class="state-title">暂无在科患者</div>
+    <div class="state-copy">当前科室没有在科患者记录</div>
+  </div>
+
+  <div class="state-panel error" *ngIf="errorMessage && patients.length > 0">
+    <div class="state-copy">{{ errorMessage }}</div>
+  </div>
+
   <div class="cards-scroll" #cardsScroll
        *ngIf="selectedDepartmentCode && patients.length > 0"
        (mouseenter)="onCardsMouseEnter()"
@@ -38,8 +47,8 @@
           <div class="card-middle">
             <div class="gender-age-stack" aria-label="性别与年龄">
               <img *ngIf="patient.avatarSrc" class="avatar-img" [src]="patient.avatarSrc" alt="患者头像" />
-              <div class="gender-badge" [class.male]="patient.gender === 'Male'" [class.female]="patient.gender !== 'Male'">
-                {{ patient.gender === 'Male' ? '男' : '女' }}
+              <div class="gender-badge" [class.male]="genderLabel(patient.gender) === '男'" [class.female]="genderLabel(patient.gender) === '女'">
+                {{ genderLabel(patient.gender) }}
               </div>
               <div class="age-text">{{ patient.age }}岁</div>
             </div>
@@ -50,7 +59,6 @@
               <div class="detail-item diagnosis" [attr.data-tooltip]="patient.clinicalDiagnosis || ''">
                 <span class="detail-label">目前诊断:</span>{{ patient.clinicalDiagnosis }}
               </div>
-              <div class="detail-item"><span class="detail-label">电话:</span>{{ patient.tel }}</div>
               <div class="detail-item"><span class="detail-label">责任医生:</span>{{ patient.bedDoctor }}</div>
             </div>
           </div>

@@ -8,12 +8,14 @@
 
 ## 一、通信总览
 
-宿主通过 **iframe** 加载科室概览（病区概览）页面。概览加载完成后先通知宿主「我已就绪」；宿主回传当前账号、当前患者与 token。概览点击患者卡时，反过来通知宿主选中患者并跳转到指定模块（如病情概览）。
+宿主通过 **iframe** 加载科室概览（病区概览）页面。概览加载完成后先通知宿主「我已就绪」；宿主回传当前患者，概览只读取其中的科室编码。**当前实现不读取、不校验 account 与 token**（宿主即使下发也被忽略），身份与权限须靠院内网络与宿主登录控制，token 校验为待联调项。概览点击患者卡时，反过来通知宿主选中患者并跳转到指定模块（如病情概览）。
 
 | 方向 | 消息 type | 含义 |
 |------|-----------|------|
 | 概览 iframe → 宿主 | `SmartCareReady` | 握手：我已就绪，请下发当前上下文 |
-| 宿主 → 概览 iframe | `SmartCare` | 下发账号、当前患者、token |
+| 宿主 → 概览 iframe | `SmartCare` | 下发当前患者（概览只取科室编码；account/token 不读取，待联调） |
+| 宿主 → 概览 iframe | `HOSPITAL_CONTEXT` | 兼容协议：`payload.deptCode` |
+| 宿主 → 概览 iframe | `HOSPITAL_LOGOUT` | 宿主退出，概览清理科室上下文与交班数据 |
 | 概览 iframe → 宿主 | `select-patient` | 选中指定患者（等价于在线病人列表双击） |
 | 概览 iframe → 宿主 | `SmartCareNavigate` | 跳转到指定模块页签（不换患者时也可单独使用） |
 
@@ -54,7 +56,7 @@ window.parent.postMessage({ type: 'SmartCareReady' }, '*');
 // window.parent.postMessage({ type: 'SmartCareReady' }, 'http://宿主系统地址');
 ```
 
-当前实现为兼容多环境，可能使用 `'*'` 作为 `targetOrigin`。正式部署建议改为明确宿主 Origin。
+当前实现：概览页 `overview.js` 顶部 `ALLOWED_ORIGINS` 默认空数组，空时接受任意来源且握手 `targetOrigin` 为 `'*'`；正式部署必须填宿主 Origin 白名单。患者卡片页握手同样使用 `'*'`。
 
 ---
 
@@ -65,9 +67,8 @@ window.parent.postMessage({ type: 'SmartCareReady' }, '*');
 ```js
 {
   type: 'SmartCare',
-  account: /* 当前登录账号 */,
-  patient: /* 当前患者对象，可为 null */,
-  token: /* 当前登录令牌 */
+  patient: /* 当前患者对象，可为 null；概览只读 patient.deptCode / deptCode2 */
+  // account、token 当前实现不读取、不校验，不要依赖它们做权限判断（待联调）
 }
 ```
 
@@ -79,9 +80,7 @@ private onHostMessage = (e: MessageEvent) => {
     const patient = this.system.currentPatient;
     (e.source as Window).postMessage({
       type: 'SmartCare',
-      account: this.system.currentAccount,
       patient,
-      token: this.system.token,
     }, '*');
   }
 };
@@ -254,9 +253,7 @@ export class IframeViewComponent implements OnInit, OnDestroy {
           (e.source as Window).postMessage(
             {
               type: 'SmartCare',
-              account: this.system.currentAccount,
               patient: this.system.currentPatient,
-              token: this.system.token,
             },
             '*'
           );
@@ -385,7 +382,7 @@ window.addEventListener('message', (e) => {
 
 1. 正式环境不要长期使用 `'*'` 作为 `targetOrigin`。  
 2. 宿主与概览收消息时均应校验 `e.origin`。  
-3. 不要在控制台打印完整 `token`。  
+3. 当前实现不接收 token；宿主不要下发令牌给概览 iframe，更不要在控制台打印令牌。  
 4. `patient` 仅用于当前业务查询，不要写入浏览器长期存储。  
 5. 切换患者后宿主应重发最新 `SmartCare`，概览应按最新患者刷新列表。
 
@@ -396,7 +393,7 @@ window.addEventListener('message', (e) => {
 | 组件 | 说明 |
 |------|------|
 | 概览服务 | Spring Boot JAR，默认端口 `18088`，静态页 `/`（病区概览）与 `/overview.html`（交班大屏） |
-| 配置 | JAR 同级 `config/application.yml`（Mongo / DataCenter / 端口等） |
+| 配置 | JAR 同级 `config/application.yml`（SmartCare 主库 / 可选 DataCenter 第二库 / 端口等） |
 | 宿主菜单 | 病人 → 病人信息 → 科室概览，iframe 地址指向概览服务根路径 |
 | 资源缓存 | 更换 JAR 后宿主浏览器需 **Ctrl+F5** 强刷，避免旧 `patient-card.js` 缓存 |
 

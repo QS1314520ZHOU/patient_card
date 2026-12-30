@@ -19,4 +19,6 @@ public class DepartureEvent {
     /** 入科时间（用于识别窗内新收后又离科） */
     private Date admissionTime;
     private String sourceType;
+    /** 其他占床标记（交班保留，临床新收等 KPI 不计） */
+    private Boolean opo;
 }

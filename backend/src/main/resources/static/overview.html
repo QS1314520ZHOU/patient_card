@@ -139,8 +139,18 @@
 
 <div id="toast" class="toast" hidden></div>
 
-<script src="overview-demo.js?v=5"></script>
-<script src="overview.js?v=7"></script>
-<script src="overview-theme.js?v=7"></script>
+<script>
+  // 生产默认不加载演示数据；仅 ?demo=1 时动态加载 overview-demo.js（合成数据）。
+  (function () {
+    var demo = /(?:^|[?&])demo=1(?:&|$)/.test(window.location.search);
+    var srcs = (demo ? ['overview-demo.js?v=6'] : []).concat(['overview.js?v=7', 'overview-theme.js?v=7']);
+    srcs.forEach(function (src) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.async = false; // 保持 demo -> overview -> theme 执行顺序
+      document.body.appendChild(s);
+    });
+  })();
+</script>
 </body>
 </html>

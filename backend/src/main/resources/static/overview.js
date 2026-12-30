@@ -8,7 +8,8 @@
      ========================================================================== */
 
   // ================= 部署配置 =================
-  // 宿主 Origin 白名单：留空 = 联调模式接受任意来源；正式部署填 ['http://宿主地址']
+  // 宿主 Origin 白名单：留空时只接受父窗口（window.parent）发来的消息，不接受任意来源；
+  // 正式部署建议填宿主地址，如 ['http://宿主地址']，此时还须 Origin 命中白名单。
   const ALLOWED_ORIGINS = [];
   const HANDSHAKE_INTERVAL_MS = 2000;
   const HANDSHAKE_MAX_RETRY = 3;
@@ -138,8 +139,9 @@
       vitals: { io: true, urine: true, rass: true, gcs: true, sofa: true, apache: true },
       tags: { fall: true, pressure: true, vte: true, nutrition: true, pipe: true },
       aux: ['pipeHigh', 'nutritionHigh', 'vteHigh', 'fallUnassessed', 'pressureUnassessed',
+        'pipeUnassessed', 'nutritionUnassessed', 'vteUnassessed',
         'attention', 'criticalCarried', 'criticalHandled', 'transferred', 'discharged', 'died',
-        'surgery', 'transferIn'],
+        'departedUnknown', 'surgery', 'transferIn'],
     },
     doctor: {
       label: '医生',
@@ -155,6 +157,7 @@
       vitals: { io: true, urine: true, rass: true, gcs: true, sofa: false, apache: false },
       tags: { fall: true, pressure: true, vte: true, nutrition: true, pipe: true },
       aux: ['pipeHigh', 'nutritionHigh', 'fallUnassessed', 'pressureUnassessed',
+        'pipeUnassessed', 'nutritionUnassessed', 'vteUnassessed',
         'criticalCarried', 'criticalHandled', 'attention', 'surgery', 'transferIn'],
     },
   };
@@ -182,7 +185,7 @@
     vent: { label: '有创通气', test: (p) => !!p.ventilator },
     shock: { label: '休克/升压药', test: (p) => !!p.vasoactive },
     critical: { label: '极危重', test: (p) => severityScore(p) >= 6 || (p.criticalPending || 0) > 0 },
-    new: { label: '新入科', test: (p) => !!p.newAdmission },
+    new: { label: '本班新收', test: (p) => !!p.newAdmission && !p.opo },
   };
 
   // ================= 提示 / 状态层 =================
@@ -213,6 +216,18 @@
     return ALLOWED_ORIGINS.length === 0 || ALLOWED_ORIGINS.includes(origin);
   }
 
+  /** 外发目标 Origin：优先白名单，其次 document.referrer 的 Origin；都没有则返回空（不发敏感标识）。 */
+  function referrerOrigin() {
+    if (ALLOWED_ORIGINS.length) return ALLOWED_ORIGINS[0];
+    try {
+      if (document.referrer) {
+        const origin = new URL(document.referrer).origin;
+        if (origin && origin !== 'null') return origin;
+      }
+    } catch (_) { /* invalid referrer */ }
+    return '';
+  }
+
   function extractDeptCode(raw) {
     let data = raw;
     if (typeof data === 'string') {
@@ -234,8 +249,9 @@
   }
 
   function onHostMessage(event) {
+    // 只接受父窗口消息；独立打开（无父窗口）时不接受任何外部消息改科室
+    if (window.parent === window || event.source !== window.parent) return;
     if (!isOriginAllowed(event.origin)) return;
-    if (window.parent !== window && event.source !== window.parent) return;
     const data = event.data;
     if (data && data.type === 'HOSPITAL_LOGOUT') {
       resetToWaiting('宿主已退出，交班数据已清理');
@@ -251,7 +267,8 @@
 
   function sendReady() {
     if (window.parent !== window) {
-      window.parent.postMessage({ type: 'SmartCareReady' }, ALLOWED_ORIGINS[0] || '*');
+      // 握手消息不含患者标识；有明确宿主 Origin 时定向发送，否则才用 '*'
+      window.parent.postMessage({ type: 'SmartCareReady' }, referrerOrigin() || '*');
     }
   }
 
@@ -455,22 +472,20 @@
 
     const inIframe = window.top && window.top !== window;
     if (inIframe) {
-      const payload = {
-        type: 'select-patient',
-        patientId: keys.id,
-        moduleId: 'doctor-diagnosis-patient-review',
-      };
+      // 有宿主 Origin（白名单或 referrer）才定向发送患者标识；
+      // 没有时只发床号、不发患者标识，避免标识广播到未知来源。
+      const target = referrerOrigin();
+      const payload = target
+        ? { type: 'select-patient', patientId: keys.id, bed: keys.bed, moduleId: 'doctor-diagnosis-patient-review' }
+        : { type: 'select-patient', bed: keys.bed, moduleId: 'doctor-diagnosis-patient-review' };
+      const nav = target
+        ? { type: 'SmartCareNavigate', action: 'openPatientReview', patientId: keys.id, bed: keys.bed, moduleId: 'doctor-diagnosis-patient-review' }
+        : { type: 'SmartCareNavigate', action: 'openPatientReview', bed: keys.bed, moduleId: 'doctor-diagnosis-patient-review' };
       try {
-        window.top.postMessage(payload, '*');
-        window.parent.postMessage(payload, '*');
-        window.top.postMessage({
-          type: 'SmartCareNavigate',
-          moduleId: 'doctor-diagnosis-patient-review',
-        }, '*');
-        window.parent.postMessage({
-          type: 'SmartCareNavigate',
-          moduleId: 'doctor-diagnosis-patient-review',
-        }, '*');
+        window.top.postMessage(payload, target || '*');
+        window.parent.postMessage(payload, target || '*');
+        window.top.postMessage(nav, target || '*');
+        window.parent.postMessage(nav, target || '*');
       } catch (_) { /* ignore */ }
       await new Promise((r) => setTimeout(r, 1800));
       try {
@@ -631,7 +646,8 @@
 
   const DRILLABLE = new Set(['inDept', 'opoOccupied', 'ventilator', 'fallHigh', 'pressureHigh', 'newAdmissions',
     'pipeHigh', 'nutritionHigh', 'vteHigh', 'fallUnassessed', 'pressureUnassessed',
-    'surgery', 'transferIn', 'attention', 'transferred', 'discharged', 'died',
+    'pipeUnassessed', 'nutritionUnassessed', 'vteUnassessed',
+    'surgery', 'transferIn', 'attention', 'transferred', 'discharged', 'died', 'departedUnknown',
     'criticalPending', 'criticalCarried', 'criticalHandled']);
 
   // ================= 顶栏 =================
@@ -689,16 +705,25 @@
     const opo = metricValue('opoOccupied');
     const beds = metricValue('openBeds');
     const occ = metricValue('occupancyPercent');
-    const empties = emptyBedsOf(snap);
+    const bedsUnavailable = beds === null;
+    const empties = bedsUnavailable ? [] : emptyBedsOf(snap);
+    const partialMark = (key) => {
+      const m = metric(key);
+      return m && m.qualityStatus === 'partial' ? '（部分）' : '';
+    };
+    const metricTitle = (key, fallback) => {
+      const m = metric(key);
+      return (m && m.note) || fallback || '';
+    };
 
     const items = [
       {
         label: '在科人数',
         value: inDept,
         em: '人',
-        extra: `${opo ? `其他 ${opo} · ` : ''}${beds === null ? '' : `共${beds}床`}${occ === null ? '' : ` · 占用${occ}%`}`,
+        extra: `${opo ? `其他 ${opo} · ` : ''}${beds === null ? '床位数据不可用' : `共${beds}床`}${occ === null ? '' : ` · 占用${occ}%`}${partialMark('inDept')}`,
         key: 'inDept',
-        title: '在科人数不含 其他占床（单独计数）；床位占用含其他',
+        title: metricTitle('inDept', '在科人数不含其他占床（单独计数）；床位占用含其他'),
       },
       ...(opo ? [{
         label: '其他占床',
@@ -709,20 +734,22 @@
       }] : []),
       {
         label: '空床',
-        value: empties.length ? `${empties.length}张` : '0张',
-        extra: empties.length ? empties.join(', ') : '',
-        title: empties.length ? `可调度空床：${empties.join('、')}` : '当前无空床',
+        value: bedsUnavailable ? '—' : (empties.length ? `${empties.length}张` : '0张'),
+        extra: bedsUnavailable ? '床位数据不可用' : (empties.length ? empties.join(', ') : ''),
+        title: bedsUnavailable ? '床位配置为空或读取失败，空床暂不可用'
+          : (empties.length ? `可调度空床：${empties.join('、')}` : '当前无空床'),
       },
-      { label: '呼吸机在用', value: metricValue('ventilator'), key: 'ventilator' },
-      { label: '跌倒高风险', value: metricValue('fallHigh'), key: 'fallHigh' },
-      { label: '压疮高风险', value: metricValue('pressureHigh'), key: 'pressureHigh' },
-      { label: '新收', value: metricValue('newAdmissions'), key: 'newAdmissions' },
+      { label: '呼吸机在用', value: metricValue('ventilator'), key: 'ventilator', extra: partialMark('ventilator'), title: metricTitle('ventilator') },
+      { label: '跌倒高风险', value: metricValue('fallHigh'), key: 'fallHigh', extra: partialMark('fallHigh'), title: metricTitle('fallHigh') },
+      { label: '压疮高风险', value: metricValue('pressureHigh'), key: 'pressureHigh', extra: partialMark('pressureHigh'), title: metricTitle('pressureHigh') },
+      { label: (metric('newAdmissions') || {}).label || '本班新收', value: metricValue('newAdmissions'), key: 'newAdmissions', extra: partialMark('newAdmissions'), title: metricTitle('newAdmissions') },
       {
         label: '待闭环危急值',
         value: metricValue('criticalPending'),
         key: 'criticalPending',
         alert: (metricValue('criticalPending') || 0) > 0,
-        title: '交班需逐项督办的未闭环危急值',
+        extra: partialMark('criticalPending'),
+        title: metricTitle('criticalPending', '交班需逐项督办的未闭环危急值'),
       },
     ];
 
@@ -748,8 +775,9 @@
       el.className = 'aux-chip' + tone + (canDrill ? ' clickable' : ' static');
       const affected = (m.unit === '项' && m.affectedPatientCount != null && m.affectedPatientCount)
         ? `（涉及 ${m.affectedPatientCount} 人）` : '';
-      el.title = canDrill ? `${m.label} · 点击查看名单` : m.label;
-      el.innerHTML = `${esc(m.label)}<b>${esc(String(value))}</b>${esc(affected)}`;
+      el.title = (m.note || m.label) + (canDrill ? ' · 点击查看名单' : '');
+      const partial = m.qualityStatus === 'partial' ? '（部分）' : '';
+      el.innerHTML = `${esc(m.label)}<b>${esc(String(value))}</b>${esc(affected)}${esc(partial)}`;
       if (canDrill) el.addEventListener('click', () => openDrill(key));
       bar.appendChild(el);
     }
@@ -772,11 +800,29 @@
     return !!raw && !/^(无|否|没有|不详)/.test(raw);
   }
 
+  /** 床号归一键：保留完整床号只去前导零，1A 与 1B 不碰撞，01 与 1 视为同床 */
+  function bedKey(value) {
+    const text = String(value == null ? '' : value).trim().toUpperCase().replace(/[\s\-_]/g, '');
+    if (!text) return '';
+    const numeric = text.match(/^0*(\d+)(.*)$/);
+    if (numeric) return numeric[1] + numeric[2];
+    const alpha = text.match(/^([A-Z]+)0*(\d+)$/);
+    if (alpha) return alpha[1] + alpha[2];
+    return text;
+  }
+
   function emptyBedsOf(snap) {
-    const occupied = new Set((snap.patients || []).map((p) => p.bed).filter(Boolean));
+    const occupied = new Set((snap.patients || []).map((p) => bedKey(p.bed)).filter(Boolean));
+    const seen = new Set();
     return (snap.beds || [])
+      .filter((b) => {
+        const key = bedKey(b.hisName) || bedKey(b.showName);
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return !occupied.has(bedKey(b.hisName)) && !occupied.has(bedKey(b.showName));
+      })
       .map((b) => b.showName || b.hisName)
-      .filter((name) => name && !occupied.has(name))
+      .filter(Boolean)
       .sort((a, b) => bedSortValue(a) - bedSortValue(b));
   }
 
@@ -792,22 +838,24 @@
     const out = [];
 
     if (v.rass && p.rass != null) {
-      out.push(chip('chip-score', 'RASS', p.rass, `RASS 评估 ${fmtTime(p.rassTime)}`));
+      out.push(chip('chip-score', 'RASS', p.rass,
+        `RASS 评估 ${fmtTime(p.rassTime)}${p.rassStale ? '（已过期）' : ''}`));
     }
     if (v.gcs && p.gcs != null) {
-      out.push(chip('chip-score', 'GCS', p.gcs, `GCS 评估 ${fmtTime(p.gcsTime)}`));
+      out.push(chip('chip-score', 'GCS', p.gcs,
+        `GCS 评估 ${fmtTime(p.gcsTime)}${p.gcsStale ? '（已过期）' : ''}`));
     }
     if (v.sofa && p.sofa != null) {
       const arrow = p.sofaDelta > 0 ? `<i class="up">↑${p.sofaDelta}</i>`
         : p.sofaDelta < 0 ? `<i class="down">↓${Math.abs(p.sofaDelta)}</i>` : '';
       out.push(chip('chip-score', 'SOFA', `${p.sofa}${arrow}`,
-        `SOFA ${fmtTime(p.sofaTime)}（较上次${p.sofaDelta > 0 ? '恶化' : p.sofaDelta < 0 ? '好转' : '持平'}）`, true));
+        `SOFA ${fmtTime(p.sofaTime)}${p.sofaStale ? '（已过期）' : ''}（较上次${p.sofaDelta > 0 ? '恶化' : p.sofaDelta < 0 ? '好转' : '持平'}）`, true));
     }
     if (v.apache && p.apacheII != null) {
       const arrow = p.apacheDelta > 0 ? `<i class="up">↑${p.apacheDelta}</i>`
         : p.apacheDelta < 0 ? `<i class="down">↓${Math.abs(p.apacheDelta)}</i>` : '';
       out.push(chip('chip-score', 'APACHE II', `${p.apacheII}${arrow}`,
-        `APACHE II ${fmtTime(p.apacheTime)}（较上次${p.apacheDelta > 0 ? '恶化' : p.apacheDelta < 0 ? '好转' : '持平'}）`, true));
+        `APACHE II ${fmtTime(p.apacheTime)}${p.apacheStale ? '（已过期）' : ''}（较上次${p.apacheDelta > 0 ? '恶化' : p.apacheDelta < 0 ? '好转' : '持平'}）`, true));
     }
 
     // 血管活性微泵（红）
@@ -826,7 +874,8 @@
     if (p.ventilator) {
       const mode = p.ventMode || '';
       out.push(chip('chip-info', `呼吸机${mode ? `(${mode})` : ''}`, '',
-        mode ? `呼吸机在用 · 当前模式 ${mode}` : '呼吸机在用 · 当前呼吸模式未采集'));
+        mode ? `呼吸机在用 · 模式 ${mode}${p.ventModeTime ? ' · 采集 ' + fmtTime(p.ventModeTime) : ''}`
+          : '呼吸机在用 · 呼吸模式未采集或已过期'));
     }
     if (p.crrt) out.push(chip('chip-info', 'CRRT', '', 'CRRT 在用'));
     if (p.organSupport) {
@@ -860,7 +909,7 @@
     // 指标「管道高风险」仍在底栏辅助指标中可下钻。
 
     // 收治类型（灰/蓝）
-    if (p.newAdmission) out.push(chip('chip-info', '新收', '', `入科 ${fmtTime(p.admissionTime)}`));
+    if (p.newAdmission) out.push(chip('chip-info', '本班新收', '', `入科 ${fmtTime(p.admissionTime)}`));
     if (p.hospitalAdmission) out.push(chip('chip-mute', '入', '', '入科类型含入院或外院'));
     if (p.surgeryAdmission) out.push(chip('chip-mute', '术', '', '手术入科'));
     if (p.transferIn) out.push(chip('chip-mute', '转', '', '转入入科'));
@@ -903,13 +952,16 @@
       else out.push(`<span class="dot" title="${esc(title)}"></span>`);
     };
 
+    const staleSuffix = (stale) => (stale ? '（评估已过期）' : '');
     risk(tags.fall, '跌倒', p.fallLevel,
-      p.fallResult ? `跌倒${p.fallResult} 评分${p.fallScore || ''} ${fmtTime(p.fallAssessTime)}` : '跌倒风险未评估（未评估≠低风险）',
+      (p.fallResult ? `跌倒${p.fallResult} 评分${p.fallScore || ''} ${fmtTime(p.fallAssessTime)}` : '跌倒风险未评估（未评估≠低风险）') + staleSuffix(p.fallStale),
       'chip-fall');
     risk(tags.pressure, '压疮', p.pressureLevel,
-      p.pressureResult ? `压力性损伤${p.pressureResult} 评分${p.pressureScore || ''} ${fmtTime(p.pressureAssessTime)}` : '压力性损伤未评估（未评估≠低风险）');
-    risk(tags.vte, 'VTE', p.vteLevel, p.vteResult || 'VTE 风险未评估（未评估≠低风险）');
-    risk(tags.nutrition, '营养', p.nutritionLevel, '营养风险未评估（未评估≠低风险）');
+      (p.pressureResult ? `压力性损伤${p.pressureResult} 评分${p.pressureScore || ''} ${fmtTime(p.pressureAssessTime)}` : '压力性损伤未评估（未评估≠低风险）') + staleSuffix(p.pressureStale));
+    risk(tags.vte, 'VTE', p.vteLevel,
+      (p.vteResult || 'VTE 风险未评估（未评估≠低风险）') + staleSuffix(p.vteStale));
+    risk(tags.nutrition, '营养', p.nutritionLevel,
+      '营养风险' + (p.nutritionResult || '未评估（未评估≠低风险）') + staleSuffix(p.nutritionStale));
 
     return out.join('');
   }
@@ -944,7 +996,7 @@
     el.dataset.pid = p.id || '';
     if (state.pinnedId === p.id || state.hoverId === p.id) el.classList.add('is-active');
 
-    const male = ['Male', 'M', '1', '男'].includes(String(p.gender == null ? '' : p.gender));
+    const genderText = p.gender === '男' || p.gender === '女' ? p.gender : '—';
     const snap = state.snapshot || {};
     const longStay = p.icuDays != null && snap.longStayDays != null && p.icuDays >= snap.longStayDays;
     const daysTitle = longStay
@@ -952,7 +1004,8 @@
       : `入科 ${fmtTime(p.admissionTime)}`;
     const newPill = `<span class="pill pill-new" title="昨日08:00~今日08:00 入科且未超过24小时 · ${esc(fmtTime(p.admissionTime))}">`
       + `24h新收 ${esc(fmtShort(p.admissionTime).slice(6))}</span>`;
-    const daysPill = new24 ? newPill : p.icuDays == null ? ''
+    const daysPill = new24 ? newPill : p.icuDays == null
+      ? '<span class="pill pill-days" title="入科时间未记录">入科—天</span>'
       : `<span class="pill pill-days${longStay ? ' long' : ''}" title="${esc(daysTitle)}">`
         + `入科${p.icuDays}天</span>`
       + (longStay ? `<span class="pill pill-days long" title="${esc(daysTitle)}">长程</span>` : '');
@@ -965,12 +1018,12 @@
         <span class="p-bed">${esc(p.bed || '—')}床</span>
         <span class="p-ident">
           <span class="p-name" title="${esc(diag)}">${esc(p.name || '—')}</span>
-          <span class="p-who">${male ? '男' : '女'}${p.age != null ? p.age + '岁' : ''}</span>
+          <span class="p-who">${genderText}${p.age != null ? p.age + '岁' : ' —岁'}</span>
         </span>
         <span class="p-head-right">${p.opo ? '<span class="pill pill-opo">其他</span>' : ''}${isolationPills(p)}${daysPill}</span>
       </div>
       <div class="p-body">
-        <div class="p-diag" title="${esc(diag)}">${diag ? esc(diag) : '<span class="diag-label">暂无诊断记录</span>'}</div>
+        <div class="p-diag" title="${esc(diag)}">${diag ? esc(diag) : '<span class="diag-label">暂无诊断</span>'}</div>
         <div class="p-meta" title="${esc(diag ? metaHtml(p).replace(/<[^>]+>/g, '') : '')}">${metaHtml(p)}</div>
       </div>
       <div class="p-foot">
@@ -1248,11 +1301,11 @@
       }
     }
 
-    return list
-      .sort((a, b) => a.order - b.order
-        || (b.rank || 0) - (a.rank || 0)
-        || a.seq - b.seq)
-      .slice(0, 40);
+    const sorted = list.sort((a, b) => a.order - b.order
+      || (b.rank || 0) - (a.rank || 0)
+      || a.seq - b.seq);
+    sorted.totalCount = sorted.length;
+    return sorted.slice(0, 40);
   }
 
   function renderTodos() {
@@ -1260,7 +1313,9 @@
     const prevTop = box.scrollTop;
     box.innerHTML = '';
     const todos = buildTodos();
-    $('todoCount').textContent = todos.length ? `共 ${todos.length} 项` : '';
+    const todoTotal = todos.totalCount == null ? todos.length : todos.totalCount;
+    $('todoCount').textContent = todoTotal
+      ? `共 ${todoTotal} 项${todoTotal > todos.length ? `，另有 ${todoTotal - todos.length} 项未显示` : ''}` : '';
 
     if (!todos.length) {
       box.innerHTML = '<div class="insp-empty">当前无交班重点待办</div>';
@@ -1339,7 +1394,7 @@
 
     detailBtn.hidden = false;
     const snap = state.snapshot || {};
-    const male = ['Male', 'M', '1', '男'].includes(String(p.gender == null ? '' : p.gender));
+    const genderText = p.gender === '男' || p.gender === '女' ? p.gender : '—';
     const diag = (p.diagnosis || '').trim();
 
     const abg = p.abg;
@@ -1361,9 +1416,9 @@
         <div class="insp-head">
           <span class="insp-bed">${esc(p.bed || '—')}床</span>
           <span class="insp-name">${esc(p.name || '—')}</span>
-          <span class="insp-who">${male ? '男' : '女'}${p.age != null ? ' ' + p.age + '岁' : ''} · ${esc(p.opo ? '其他' : groupName(p.medicalGroup))}</span>
+          <span class="insp-who">${genderText}${p.age != null ? ' ' + p.age + '岁' : ' —岁'} · ${esc(p.opo ? '其他' : groupName(p.medicalGroup))}</span>
         </div>
-        <div class="insp-diag" title="${esc(diag)}">${diag ? esc(diag) : '暂无诊断记录'}</div>
+        <div class="insp-diag" title="${esc(diag)}">${diag ? esc(diag) : '暂无诊断'}</div>
 
         <div class="insp-sec">24 小时出入量<span class="sec-note">${esc(snap.ioWindowStart || '—')} ~ ${esc(snap.ioWindowEnd || '—')}</span></div>
         <div class="io-grid">
@@ -1408,7 +1463,7 @@
         const tr = document.createElement('tr');
         tr.innerHTML = `<td>${esc(p.bed || '—')}</td><td>${esc(p.name || '—')}${p.opo ? ' <span class="chip chip-opo">其他</span>' : ''}</td>`
           + `<td>${esc(p.opo ? '其他' : groupName(p.medicalGroup))}</td>`
-          + `<td title="${esc(p.diagnosis || '')}">${esc(p.diagnosis || '—')}</td>`
+          + `<td title="${esc(p.diagnosis || '')}">${esc(p.diagnosis || '暂无诊断')}</td>`
           + `<td title="${esc(basis)}">${esc(basis)}</td>`;
         tr.style.cursor = 'pointer';
         tr.addEventListener('click', () => { closeDrill(); openHandover(p); });
@@ -1426,7 +1481,7 @@
       const tbody = document.createElement('tbody');
       for (const e of departures) {
         const tr = document.createElement('tr');
-        tr.innerHTML = `<td>${esc(e.bed || '—')}</td><td>${esc(e.name || '—')}</td>`
+        tr.innerHTML = `<td>${esc(e.bed || '—')}</td><td>${esc(e.name || '—')}${e.opo ? ' <span class="chip chip-opo">其他</span>' : ''}</td>`
           + `<td>${esc(e.typeLabel)}</td><td>${fmtTime(e.time)}</td>`;
         tbody.appendChild(tr);
       }
@@ -1499,8 +1554,12 @@
     $('drillTitle').textContent = '本班变化';
     const from = snap.eventFrom ? fmtShort(snap.eventFrom) : '—';
     const to = snap.eventTo ? fmtShort(snap.eventTo) : '—';
+    const quality = snap.quality || {};
+    const truncatedNote = quality.changesTruncated
+      ? `，另有 ${(quality.changesTotal || all.length) - (quality.changesReturned || all.length)} 项未显示` : '';
     $('drillMeta').textContent = `${snap.eventWindowLabel || '事件窗'} ${from} – ${to} · ${list.length} 条`
-      + (list.length !== all.length ? `（全量 ${all.length} 条，已按${viewConfig().label}视图过滤）` : '');
+      + (list.length !== all.length ? `（全量 ${all.length} 条，已按${viewConfig().label}视图过滤）` : '')
+      + truncatedNote;
 
     const body = $('drillBody');
     body.innerHTML = '';
@@ -1516,9 +1575,10 @@
         const detail = c.detail == null ? '' : String(c.detail);
         const tr = document.createElement('tr');
         const changePatient = patientById(c.patientId);
+        const changeOpo = c.opo != null ? c.opo : (changePatient && changePatient.opo);
         tr.innerHTML = `<td>${esc(fmtShort(c.time))}</td>`
           + `<td>${esc(c.bed || '—')}</td>`
-          + `<td>${esc(c.name || '—')}${changePatient && changePatient.opo ? ' <span class="chip chip-opo">其他</span>' : ''}</td>`
+          + `<td>${esc(c.name || '—')}${changeOpo ? ' <span class="chip chip-opo">其他</span>' : ''}</td>`
           + `<td><span class="chip ${tone}">${esc(c.label || '—')}</span></td>`
           + `<td title="${esc(detail)}">${esc(detail || '—')}</td>`;
         const p = patientById(c.patientId);
@@ -1539,8 +1599,8 @@
     const p = patient;
     const lines = [
       `入科时间：${fmtTime(p.admissionTime)}`,
-      `入科天数：${p.icuDays ?? '-'}`,
-      `主要诊断：${p.diagnosis || '未记录'}`,
+      `入科天数：${p.icuDays ?? '—'}`,
+      `主要诊断：${p.diagnosis || '暂无诊断'}`,
       `责任组：${p.opo ? '其他' : groupName(p.medicalGroup)} · 责任医生 ${p.bedDoctor || '未分配'} · 责任护士 ${p.responsibleNurse || '未分配'}`,
     ];
     const support = [];
@@ -1565,6 +1625,15 @@
     if (p.nutritionLevel) risks.push(riskLine('营养', p.nutritionLevel));
     if (p.vteLevel) risks.push(riskLine('VTE', p.vteLevel));
 
+    const criticalLines = p.criticals == null
+      ? ['危急值暂不可用（无住院标识或查询失败），不代表无危急值']
+      : p.criticals.length
+        ? p.criticals.map((c) => `${c.handled ? '已闭环' : (c.carriedOver ? '跨班承接' : '未闭环')}：${c.item || ''} ${c.value || ''} ${fmtTime(c.time)}`)
+        : ['无未闭环/事件窗内危急值记录'];
+    const criticalTotal = (p.criticalPending || 0) + (p.criticalHandled || 0) + (p.criticalUnknown || 0);
+    if (p.criticals && criticalTotal > p.criticals.length) {
+      criticalLines.push(`另有 ${criticalTotal - p.criticals.length} 项未逐项显示`);
+    }
     return {
       patient: p,
       asOf: (state.snapshot || {}).asOf,
@@ -1573,6 +1642,7 @@
         { title: '器官支持与治疗', lines: support.length ? support : ['当前无生命支持设备在用'] },
         { title: '管路留置', lines: tubes.length ? tubes : ['当前无留置管路记录'] },
         { title: '风险评估', lines: risks.length ? risks : ['暂无评估结论'] },
+        { title: '危急值', lines: criticalLines },
       ],
     };
   }

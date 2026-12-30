@@ -61,6 +61,15 @@ public class CardSupportService {
     @Value("${overview.support.crrt-values:crrt}")
     private String crrtTypeValues;
 
+    @Value("${mongo.collections.bedside:bedside}")
+    private String bedsideCollection;
+
+    @Value("${overview.ventilator.mode-codes:param_HuXiMoShi,param_vent_mode}")
+    private String ventilatorModeCodesRaw;
+
+    @Value("${overview.ventilator.capture-window-hours:24}")
+    private int ventilatorCaptureWindowHours;
+
     /** 危急值标识：DataCenter 住院病人视图，按 pid 和 mrn 共同关联，直接展示 VTEMC 原文 */
     @Value("${mongo.center.zybr.collection:VI_ICU_ZYBR}")
     private String zybrCollection;
@@ -97,6 +106,8 @@ public class CardSupportService {
             return;
         }
         Map<String, Boolean> ventMap = boundDeviceMap(ids, split(ventTypeValues));
+        // 与大屏统一：固定呼吸机不进 deviceBind，bedside 时效窗内有呼吸模式采集也算在用
+        ventCaptureIds(ids).forEach(id -> ventMap.put(id, true));
         Map<String, Boolean> crrtMap = boundDeviceMap(ids, split(crrtTypeValues));
         Set<String> airwayIds = difficultAirwayIds(ids);
         for (Patient p : patients) {
@@ -335,6 +346,27 @@ public class CardSupportService {
             // deviceBind 不可用时不冒充“在用”
         }
         return map;
+    }
+
+    private Set<String> ventCaptureIds(Set<String> patientIds) {
+        Set<String> result = new HashSet<>();
+        Set<String> codes = split(ventilatorModeCodesRaw);
+        if (codes.isEmpty()) return result;
+        try {
+            Date now = new Date();
+            Date start = new Date(now.getTime() - Math.max(1, ventilatorCaptureWindowHours) * 3600_000L);
+            Query q = new Query(Criteria.where("pid").in(patientIds)
+                    .and("code").in(codes).and("valid").is(true)
+                    .and("time").gte(start).lte(now));
+            q.fields().include("pid");
+            for (Document d : mongoTemplate.find(q, Document.class, bedsideCollection)) {
+                String pid = idAsString(d.get("pid"));
+                if (pid != null) result.add(pid);
+            }
+        } catch (Exception ignored) {
+            // bedside 不可用时仅按 deviceBind，不冒充
+        }
+        return result;
     }
 
     private Set<String> difficultAirwayIds(Set<String> patientIds) {

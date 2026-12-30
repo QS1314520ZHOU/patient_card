@@ -61,7 +61,7 @@ public class DeptOverviewService {
     @Value("${mongo.collections.bedside:bedside}")
     private String bedsideCollection;
     /** 解绑时间字段：为空/缺失=未解绑；晚于 asOf=查询时刻仍绑定 */
-    @Value("${overview.ventilator.unbind-field:unbindTime}")
+    @Value("${overview.ventilator.unbind-field:unBindTime}")
     private String ventilatorUnbindField;
     /** 呼吸机模式参数码（按顺序作为优先级，取最新非空 strVal） */
     @Value("${overview.ventilator.mode-codes:param_HuXiMoShi,param_vent_mode}")
@@ -70,9 +70,9 @@ public class DeptOverviewService {
     @Value("${overview.ventilator.capture-window-hours:24}")
     private int ventilatorCaptureWindowHours;
     /** 可选：设备类型字段与取值（留空=表内记录全部计为呼吸机） */
-    @Value("${overview.ventilator.type-field:}")
+    @Value("${overview.ventilator.type-field:type}")
     private String ventilatorTypeField;
-    @Value("${overview.ventilator.type-values:}")
+    @Value("${overview.ventilator.type-values:vent}")
     private String ventilatorTypeValues;
     /** 离科事件时间字段（按优先级取第一个非空值） */
     private String[] departureTimeFields;
@@ -160,18 +160,28 @@ public class DeptOverviewService {
         List<Document> docs = mongoTemplate.find(
                 new Query(Criteria.where("deptCode").is(normalized).and("status").is("admitted")),
                 Document.class, patientCollection);
+        docs = dedupeAdmitted(docs, qualityNotes);
 
-        // OPO 手动标记（绑患者）：仅对当前在科患者生效，离科患者的旧标记自然失效。
-        // 读取失败不拖垮快照，按无标记处理并记质量说明。
-        Set<String> opoPatientIds;
+        // 其他手动标记（绑患者+住院段）：仅对当前在科且同一住院段生效。
+        // 读取失败不拖垮快照，但指标标 partial 并明示，不能按无标记冒充准确计数。
+        Map<String, Document> opoMarks;
+        boolean opoAvailable;
         try {
-            opoPatientIds = opoMarkService.markedPatientIds(normalized);
+            opoMarks = opoMarkService.marksByPatientId(normalized);
+            opoAvailable = true;
         } catch (Exception ex) {
-            opoPatientIds = Collections.emptySet();
-            qualityNotes.add("其他标记读取失败，本次按无标记显示");
+            opoMarks = Collections.emptyMap();
+            opoAvailable = false;
+            qualityNotes.add("其他标记读取失败，在科与临床指标可能包含其他占床患者");
         }
 
-        List<ConfigBed> beds = safeBeds(normalized);
+        List<ConfigBed> rawBeds = safeBeds(normalized);
+        boolean bedsAvailable = rawBeds != null;
+        if (!bedsAvailable) {
+            qualityNotes.add("床位配置读取失败，床位总数与空床暂不可用");
+            rawBeds = Collections.emptyList();
+        }
+        List<ConfigBed> beds = dedupeBeds(rawBeds, qualityNotes);
         Map<String, String> bedDisplay = new HashMap<>();
         for (ConfigBed bed : beds) {
             if (bed.getHisName() != null && bed.getShowName() != null) {
@@ -198,11 +208,21 @@ public class DeptOverviewService {
 
         // 2. 风险评估（score 集合，valid=true 按 time 最新；类型集合由 PatientRiskService 统一给出）
         String fallType = riskService.getFallScoreType();
+        Map<String, Date> admissionById = new HashMap<>();
+        Map<String, Date> admissionByHisPid = new HashMap<>();
+        for (Document doc : docs) {
+            String id = valueAsId(doc.get("_id"));
+            if (id != null) admissionById.put(id, doc.getDate("icuAdmissionTime"));
+            String hisPid = doc.getString("hisPid");
+            if (hisPid != null && !hisPid.trim().isEmpty()) {
+                admissionByHisPid.put(hisPid.trim(), doc.getDate("icuAdmissionTime"));
+            }
+        }
         Map<String, Map<String, RiskAssessment>> scoreMap = riskService.findLatestScores(
-                ids, riskService.cardScoreTypes());
+                ids, riskService.cardScoreTypes(), admissionById, asOf);
 
         // 3. VTE（MySQL 视图）：null=未启用或查询失败 → 指标按不可用展示，不冒充 0
-        Map<String, RiskAssessment> vteMap = vteService.findLatestByPatientGuids(hisPids);
+        Map<String, RiskAssessment> vteMap = vteService.findLatestByPatientGuids(hisPids, admissionByHisPid, asOf);
         boolean vteAvailable = vteMap != null;
         if (vteMap == null) {
             vteMap = Collections.emptyMap();
@@ -210,7 +230,7 @@ public class DeptOverviewService {
 
         // 4. 呼吸机：deviceBind 未解绑 / 解绑时间晚于 asOf；null=查询失败 → 指标不可用。
         //    固定呼吸机不进 deviceBind，另按 bedside 近窗 param_HuXiMoShi 采集判定“在用”；
-        //    模式取 bedside 最新非空 strVal（不限窗口）。bedside 失败只记质量说明，退回仅绑定口径。
+        //    模式只取采集时效窗内最新非空值并标采集时间；采集查询失败只记质量说明，退回仅绑定口径。
         Map<String, String> boundDevices = findActiveVentBinds(ids, hisPids, asOf, qualityNotes);
         boolean ventilatorAvailable = boundDevices != null;
         Set<String> boundPids = boundDevices == null ? Collections.emptySet() : boundDevices.keySet();
@@ -226,8 +246,12 @@ public class DeptOverviewService {
 
         // 5. 组装患者卡
         List<OverviewPatient> patients = new ArrayList<>();
-        int fallUnassessed = 0;
-        int pressureUnassessed = 0;
+        // 临床 KPI 口径定版：除危急值/交班清单/床位占用外，均排除「其他」标记患者
+        int fallUnassessed = 0, pressureUnassessed = 0, pipeUnassessed = 0;
+        int nutritionUnassessed = 0, vteUnassessed = 0;
+        int fallAssessed = 0, pressureAssessed = 0, pipeAssessed = 0;
+        int nutritionAssessed = 0, vteAssessed = 0;
+        int fallStale = 0, pressureStale = 0, pipeStale = 0, nutritionStale = 0, vteStale = 0;
         int fallHigh = 0;
         int pressureHigh = 0;
         int pipeHigh = 0;
@@ -237,6 +261,7 @@ public class DeptOverviewService {
         int newInDept = 0;
         int surgeryCount = 0;
         int transferInCount = 0;
+        int missingAdmissionTime = 0, missingAdmissionType = 0, missingHisPid = 0;
 
         List<String> fallHighIds = new ArrayList<>();
         List<String> pressureHighIds = new ArrayList<>();
@@ -251,21 +276,19 @@ public class DeptOverviewService {
             }
             OverviewPatient p = new OverviewPatient();
             p.setId(id);
-            p.setHisPid(doc.getString("hisPid"));
+            p.setHisPid(blankToNull(doc.getString("hisPid")));
             p.setBed(bedDisplay.getOrDefault(doc.getString("hisBed"),
                     doc.getString("hisBed")));
             p.setName(doc.getString("name"));
             p.setMrn(doc.getString("mrn"));
-            p.setTel(doc.getString("tel"));
             p.setAllergy(blankToNull(doc.getString("allergic")));
-            p.setDiagnosis(doc.getString("clinicalDiagnosis"));
+            p.setDiagnosis(blankToNull(doc.getString("clinicalDiagnosis")));
             p.setMedicalGroup(blankToNull(DepartmentGroupMappingService.displayName(doc.getString("medicalGroup"), groupAliases)));
-            p.setOpo(opoPatientIds.contains(id));
+            p.setOpo(OpoMarkService.markAppliesTo(opoMarks.get(id), doc.getString("hisPid"), doc.getDate("icuAdmissionTime")));
             p.setBedDoctor(blankToNull(doc.getString("bedDoctor")));
             p.setResponsibleNurse(blankToNull(doc.getString("responsibleNurse")));
-            p.setAge(calcAge(doc.getDate("birthday")));
-            Object gender = doc.get("gender");
-            p.setGender(gender == null ? null : String.valueOf(gender));
+            p.setAge(calcAge(doc.getDate("birthday"), asOf));
+            p.setGender(normalizeGender(doc.get("gender")));
             p.setAdmissionTime(doc.getDate("icuAdmissionTime"));
             if (p.getAdmissionTime() != null) {
                 p.setIcuDays(calendarDaysInclusive(asOf, p.getAdmissionTime()));
@@ -275,8 +298,10 @@ public class DeptOverviewService {
                 admissionType = "";
             }
             admissionType = admissionType.trim();
+            // 本班新收：事件窗内入科且入科时间不晚于当前时刻（未来入科不计）
             boolean isNew = p.getAdmissionTime() != null
-                    && !p.getAdmissionTime().before(eventFrom) && p.getAdmissionTime().before(eventTo);
+                    && !p.getAdmissionTime().before(eventFrom) && p.getAdmissionTime().before(eventTo)
+                    && !p.getAdmissionTime().after(asOf);
             p.setNewAdmission(isNew);
             p.setNewAdmission24h(isNewAdmission24h(p.getAdmissionTime(), asOf));
             p.setHospitalAdmission(AdmissionTypeFlags.hospitalAdmission(admissionType));
@@ -295,6 +320,9 @@ public class DeptOverviewService {
                 ventMode = captures.modes.get(hisPid);
             }
             p.setVentMode(ventMode);
+            Date ventModeTime = captures.modeTimes.get(id);
+            if (ventModeTime == null && hisPid != null) ventModeTime = captures.modeTimes.get(hisPid);
+            p.setVentModeTime(ventMode == null ? null : ventModeTime);
 
             Map<String, RiskAssessment> scores = scoreMap.getOrDefault(id, Collections.emptyMap());
             RiskAssessment fall = scores.get(fallType);
@@ -303,56 +331,46 @@ public class DeptOverviewService {
             RiskAssessment nutrition = scores.get(PatientRiskService.NUTRITION);
             RiskAssessment vte = hisPid == null ? null : vteMap.get(hisPid);
 
-            applyLevel(p, "fall", fall);
-            applyLevel(p, "pressure", pressure);
-            applyLevel(p, "pipe", pipe);
-            applyLevel(p, "nutrition", nutrition);
+            applyLevel(p, "fall", fall, asOf);
+            applyLevel(p, "pressure", pressure, asOf);
+            applyLevel(p, "pipe", pipe, asOf);
+            applyLevel(p, "nutrition", nutrition, asOf);
             if (vte != null) {
-                p.setVteLevel(vte.getLevel());
+                p.setVteLevel(vte.getLevel() == null ? "unknown" : vte.getLevel());
                 p.setVteResult(vte.getResult());
+                p.setVteAssessTime(vte.getAssessTime());
+                p.setVteStale(PatientRiskService.isStale(vte.getAssessTime(), asOf));
             } else {
                 p.setVteLevel("none");
             }
 
-            if (fall == null) {
-                fallUnassessed++;
-                p.setFallLevel("none");
-            } else if ("high".equals(p.getFallLevel())) {
-                fallHigh++;
-                fallHighIds.add(id);
-            }
-            if (pressure == null) {
-                pressureUnassessed++;
-                p.setPressureLevel("none");
-            } else if ("high".equals(p.getPressureLevel())) {
-                pressureHigh++;
-                pressureHighIds.add(id);
-            }
-            if ("high".equals(p.getPipeLevel())) {
-                pipeHigh++;
-            }
-            if ("high".equals(p.getNutritionLevel())) {
-                nutritionHigh++;
-            }
-            if ("high".equals(p.getVteLevel())) {
-                vteHigh++;
-            }
-            if (ventilator) {
-                ventilatorCount++;
-                ventilatorIds.add(id);
-            }
-            if (isNew) {
-                newInDept++;
-                newInDeptIds.add(id);
-            }
-            if (p.getSurgeryAdmission()) {
-                surgeryCount++;
-            }
-            if (p.getTransferIn()) {
-                transferInCount++;
-            }
-            if (ventilator || isNew || "high".equals(p.getFallLevel()) || "high".equals(p.getPressureLevel())) {
-                attentionIds.add(id);
+            if (!Boolean.TRUE.equals(p.getOpo())) {
+                if (p.getAdmissionTime() == null) missingAdmissionTime++;
+                if (admissionType.isEmpty()) missingAdmissionType++;
+                if (hisPid == null || hisPid.trim().isEmpty()) missingHisPid++;
+                if (isAssessed(p.getFallLevel())) fallAssessed++; else fallUnassessed++;
+                if (isAssessed(p.getPressureLevel())) pressureAssessed++; else pressureUnassessed++;
+                if (isAssessed(p.getPipeLevel())) pipeAssessed++; else pipeUnassessed++;
+                if (isAssessed(p.getNutritionLevel())) nutritionAssessed++; else nutritionUnassessed++;
+                if (isAssessed(p.getVteLevel())) vteAssessed++; else vteUnassessed++;
+                if (Boolean.TRUE.equals(p.getFallStale())) fallStale++;
+                if (Boolean.TRUE.equals(p.getPressureStale())) pressureStale++;
+                if (Boolean.TRUE.equals(p.getPipeStale())) pipeStale++;
+                if (Boolean.TRUE.equals(p.getNutritionStale())) nutritionStale++;
+                if (Boolean.TRUE.equals(p.getVteStale())) vteStale++;
+                if ("high".equals(p.getFallLevel())) { fallHigh++; fallHighIds.add(id); }
+                if ("high".equals(p.getPressureLevel())) { pressureHigh++; pressureHighIds.add(id); }
+                if ("high".equals(p.getPipeLevel())) pipeHigh++;
+                if ("high".equals(p.getNutritionLevel())) nutritionHigh++;
+                if ("high".equals(p.getVteLevel())) vteHigh++;
+                if (ventilator) { ventilatorCount++; ventilatorIds.add(id); }
+                if (isNew) { newInDept++; newInDeptIds.add(id); }
+                if (p.getSurgeryAdmission()) surgeryCount++;
+                if (p.getTransferIn()) transferInCount++;
+                if (ventilator || isNew || "high".equals(p.getFallLevel())
+                        || "high".equals(p.getPressureLevel())) {
+                    attentionIds.add(id);
+                }
             }
             patients.add(p);
         }
@@ -366,11 +384,12 @@ public class DeptOverviewService {
                 new Date[]{eventFrom, eventTo}, changes, qualityNotes);
 
         // 6. 离科事件（事件窗内，按现有字段最佳努力分类）
-        List<DepartureEvent> departures = findDepartures(normalized, eventFrom, eventTo, qualityNotes);
-        int diedCount = 0, transferredCount = 0, dischargedCount = 0, newDeparted = 0;
+        List<DepartureEvent> departures = findDepartures(normalized, eventFrom, eventTo, opoMarks, qualityNotes);
+        int diedCount = 0, transferredCount = 0, dischargedCount = 0, departedUnknownCount = 0, newDeparted = 0;
         List<String> diedIds = new ArrayList<>();
         List<String> transferredIds = new ArrayList<>();
         List<String> dischargedIds = new ArrayList<>();
+        List<String> departedUnknownIds = new ArrayList<>();
         List<String> newDepartedIds = new ArrayList<>();
         for (DepartureEvent e : departures) {
             switch (e.getType()) {
@@ -382,12 +401,17 @@ public class DeptOverviewService {
                     transferredCount++;
                     transferredIds.add(e.getId());
                     break;
-                default:
+                case "discharged":
                     dischargedCount++;
                     dischargedIds.add(e.getId());
+                    break;
+                default:
+                    departedUnknownCount++;
+                    departedUnknownIds.add(e.getId());
             }
-            if (e.getAdmissionTime() != null
-                    && !e.getAdmissionTime().before(eventFrom) && e.getAdmissionTime().before(eventTo)) {
+            if (!Boolean.TRUE.equals(e.getOpo()) && e.getAdmissionTime() != null
+                    && !e.getAdmissionTime().before(eventFrom) && e.getAdmissionTime().before(eventTo)
+                    && !e.getAdmissionTime().after(asOf)) {
                 newDeparted++;
                 newDepartedIds.add(e.getId());
             }
@@ -402,32 +426,42 @@ public class DeptOverviewService {
                 String detail = (p.getSurgeryAdmission() ? "手术入科" : "")
                         + (p.getTransferIn() ? "转入入科" : "");
                 if (detail.isEmpty()) detail = "常规入科";
-                changes.add(new ChangeItem(p.getId(), p.getBed(), p.getName(),
-                        "admission", "新收", detail, p.getAdmissionTime(), patientCollection, "both"));
+                ChangeItem admission = new ChangeItem(p.getId(), p.getBed(), p.getName(),
+                        "admission", "本班新收", detail, p.getAdmissionTime(), "患者记录", "both");
+                admission.setOpo(Boolean.TRUE.equals(p.getOpo()));
+                changes.add(admission);
             }
         }
         for (DepartureEvent e : departures) {
-            changes.add(new ChangeItem(e.getId(), e.getBed(), e.getName(),
-                    "departure", e.getTypeLabel(), e.getSourceType(), e.getTime(),
-                    patientCollection, "both"));
+            ChangeItem departure = new ChangeItem(e.getId(), e.getBed(), e.getName(),
+                    "departure", e.getTypeLabel(),
+                    e.getSourceType() == null ? e.getTypeLabel() : e.getSourceType(),
+                    e.getTime(), "患者记录", "both");
+            departure.setOpo(Boolean.TRUE.equals(e.getOpo()));
+            changes.add(departure);
         }
         changes.sort(Comparator.comparing(ChangeItem::getTime,
                 Comparator.nullsLast(Comparator.reverseOrder())));
+        int changesTotal = changes.size();
         if (changes.size() > MAX_CHANGES) {
-            qualityNotes.add("本班变化共 " + changes.size() + " 条，仅返回最近 " + MAX_CHANGES + " 条");
+            qualityNotes.add("本班变化共 " + changesTotal + " 条，仅显示最近 " + MAX_CHANGES
+                    + " 条，另有 " + (changesTotal - MAX_CHANGES) + " 项未显示");
             changes = new ArrayList<>(changes.subList(0, MAX_CHANGES));
         }
 
         // 8. 指标（来源缺失 value=null + unavailable，禁止置 0）
-        Date asOfFinal = asOf;
         String asOfText = formatTime(asOf);
+        String excludeOpoNote = "不含「其他」标记患者";
+        String opoPartial = opoAvailable ? null : "partial";
 
-        // 危急值口径：未闭环跨班承接（项），本窗已处置（项）
         boolean criticalAvailable = qualityNotes.stream()
                 .noneMatch(n -> n.startsWith(CardDetailService.NOTE_CRITICAL_FAILED));
         int criticalPendingTotal = sumInt(patients, OverviewPatient::getCriticalPending);
         int criticalHandledTotal = sumInt(patients, OverviewPatient::getCriticalHandled);
         int criticalCarriedTotal = sumInt(patients, OverviewPatient::getCriticalCarried);
+        int criticalUnknownTotal = sumInt(patients, OverviewPatient::getCriticalUnknown);
+        int criticalUnknownPatients = (int) patients.stream()
+                .filter(p -> p.getHisPid() == null || p.getHisPid().trim().isEmpty()).count();
         List<String> criticalPendingIds = patients.stream()
                 .filter(p -> p.getCriticalPending() != null && p.getCriticalPending() > 0)
                 .map(OverviewPatient::getId).collect(Collectors.toList());
@@ -442,81 +476,135 @@ public class DeptOverviewService {
         int[] split = splitInDeptAndOpo(patients);
         int inDeptCount = split[0];
         int opoCount = split[1];
+        // 床位：配置床去重后计数；占用含非配置床或占用率超 100% 标 partial
+        Set<String> configBedKeys = new HashSet<>();
+        for (ConfigBed bed : beds) {
+            configBedKeys.add(bedKey(bed.getHisName()));
+            configBedKeys.add(bedKey(bed.getShowName()));
+        }
+        configBedKeys.remove("");
+        int nonConfigOccupied = (int) patients.stream()
+                .filter(p -> p.getBed() != null && !configBedKeys.contains(bedKey(p.getBed()))).count();
+        boolean bedsEmpty = !bedsAvailable || beds.isEmpty();
+        Integer occupancy = bedsEmpty ? null
+                : (int) Math.round(patients.size() * 100.0 / beds.size());
+        boolean occupancyPartial = !bedsEmpty && (occupancy > 100 || nonConfigOccupied > 0);
+        if (occupancyPartial) {
+            qualityNotes.add("床位占用含非配置床 " + nonConfigOccupied + " 张，占用比例仅供参考");
+        }
+
         List<MetricValue> metrics = new ArrayList<>();
-        metrics.add(metric("inDept", "当前在科人数", inDeptCount, "人", "current", "ok", true,
-                asOfText, inDeptCount, 0, "按科室在科状态去重，不含 其他占床（单独计数）"));
-        metrics.add(metric("opoOccupied", "其他占床", opoCount, "人", "current", "ok", true,
-                asOfText, opoCount, 0, "医护在病人卡片页手动标记，绑患者不绑床，离科自动失效"));
-        metrics.add(metric("openBeds", "床位总数", beds.size(), "张", "current",
-                beds.isEmpty() ? "unavailable" : "partial", false, asOfText,
-                beds.size(), 0, "来源 configBed 映射，无开放/停用状态；空列表时视为来源缺失"));
-        Integer occupancy = beds.isEmpty() ? null : (int) Math.round(patients.size() * 100.0 / beds.size());
+        metrics.add(metric("inDept", "当前在科人数", inDeptCount, "人", "current",
+                opoAvailable ? "ok" : "partial", true, asOfText, inDeptCount, 0,
+                "不含「其他」占床（单独计数）" + (opoAvailable ? "" : "；其他标记读取失败，本数可能偏高")));
+        metrics.add(metric("opoOccupied", "其他占床", opoAvailable ? opoCount : null, "人", "current",
+                opoAvailable ? "ok" : "unavailable", opoAvailable, asOfText,
+                opoAvailable ? opoCount : null, opoAvailable ? 0 : null,
+                opoAvailable ? "医护在病人卡片页手动标记，绑患者与本次住院，离科或再入科需重新确认"
+                        : "其他标记读取失败，暂不可用"));
+        metrics.add(metric("openBeds", "床位总数", bedsEmpty ? null : beds.size(), "张", "current",
+                bedsEmpty ? "unavailable" : "partial", false, asOfText,
+                bedsEmpty ? null : beds.size(), bedsEmpty ? null : 0,
+                bedsEmpty ? "床位配置为空或读取失败，暂不可用，不按 0 张显示"
+                        : "科室配置床位（已去重），无开放/停用状态"));
         metrics.add(metric("occupancyPercent", "当前占用比例", occupancy, "%", "current",
-                beds.isEmpty() ? "unavailable" : "partial", false, asOfText,
-                beds.isEmpty() ? null : patients.size(), 0, "瞬时占用比例，分子含 其他占床，非国家 ICU-01 床位使用率"));
+                bedsEmpty ? "unavailable" : "partial", false, asOfText,
+                bedsEmpty ? null : patients.size(), bedsEmpty ? null : nonConfigOccupied,
+                bedsEmpty ? "床位数据不可用，占用比例暂不可用"
+                        : "瞬时占用比例，分子含「其他」占床" + (nonConfigOccupied > 0
+                        ? "；含非配置床 " + nonConfigOccupied + " 张" : "")));
         metrics.add(ventilatorAvailable
                 ? metric("ventilator", "呼吸机在用", ventilatorCount, "人", "current",
-                capturesAvailable ? "ok" : "partial", true, asOfText,
-                ventilatorCount, 0, "deviceBind：" + deviceBindCollection + " 按 " + ventilatorUnbindField
-                + " 未解绑/晚于 asOf；固定呼吸机无绑定记录，另按 bedside " + bedsideCollection
-                + " 近 " + ventilatorCaptureWindowHours + "h param_HuXiMoShi 采集计入"
-                + (capturesAvailable ? "" : "（bedside 查询失败，本次仅按 deviceBind 统计）"))
+                (capturesAvailable && opoAvailable) ? "ok" : "partial", true, asOfText,
+                inDeptCount, 0, excludeOpoNote + "；设备绑定在用或近 " + ventilatorCaptureWindowHours
+                + " 小时有呼吸模式采集计入" + (capturesAvailable ? "" : "；呼吸模式采集查询失败，本次仅按设备绑定统计"))
                 : metric("ventilator", "呼吸机在用", null, "人", "current", "unavailable", false, asOfText,
-                null, null, "deviceBind 查询失败，指标不可用"));
-        metrics.add(metric("fallHigh", "跌倒高风险", fallHigh, "人", "current",
-                fallUnassessed > 0 ? "partial" : "ok", true, asOfText, fallHigh, fallUnassessed,
-                "未评估 " + fallUnassessed + " 人（未评估≠低风险）"));
-        metrics.add(metric("pressureHigh", "压力性损伤高风险（压疮）", pressureHigh, "人", "current",
-                pressureUnassessed > 0 ? "partial" : "ok", true, asOfText, pressureHigh, pressureUnassessed,
-                "未评估 " + pressureUnassessed + " 人；为高风险人数，非已有损伤人数"));
+                null, null, "呼吸机设备记录查询失败，指标不可用"));
+        metrics.add(riskMetric("fallHigh", "跌倒高风险", fallHigh, fallAssessed, fallUnassessed, fallStale,
+                opoAvailable, asOfText, excludeOpoNote));
+        metrics.add(riskMetric("pressureHigh", "压力性损伤高风险（压疮）", pressureHigh,
+                pressureAssessed, pressureUnassessed, pressureStale, opoAvailable, asOfText,
+                excludeOpoNote + "；为高风险人数，非已有损伤人数"));
         int newAdmissionTotal = newInDept + newDeparted;
-        metrics.add(metric("newAdmissions", "新收（含已离科）", newAdmissionTotal, "人", "event-window",
-                "partial", true, asOfText, newAdmissionTotal, 0,
-                "事件窗按 icuAdmissionTime 计算，在科新收 " + newInDept + " 人 + 窗内已离科 " + newDeparted + " 人"));
-        metrics.add(metric("pipeHigh", "管道高风险", pipeHigh, "人", "current", "ok", true, asOfText, pipeHigh, 0, ""));
-        metrics.add(metric("nutritionHigh", "营养高风险", nutritionHigh, "人", "current", "ok", true, asOfText, nutritionHigh, 0, ""));
-        metrics.add(vteAvailable
-                ? metric("vteHigh", "VTE高风险", vteHigh, "人", "current", "ok", true, asOfText, vteHigh, 0,
-                "来源 VTE 评估视图")
-                : metric("vteHigh", "VTE高风险", null, "人", "current", "unavailable", false, asOfText,
-                null, null, "VTE 数据源未启用或查询失败，指标不可用"));
+        String newLabel = "prevShift".equals(preset) ? "本班新收（含已离科）"
+                : "last24h".equals(preset) ? "最近24小时新收（含已离科）" : "事件窗新收（含已离科）";
+        metrics.add(metric("newAdmissions", newLabel, newAdmissionTotal, "人", "event-window",
+                (missingAdmissionTime > 0 || !opoAvailable) ? "partial" : "ok", true, asOfText,
+                inDeptCount - missingAdmissionTime, missingAdmissionTime,
+                excludeOpoNote + "；事件窗内入科，在科 " + newInDept + " 人 + 窗内已离科 " + newDeparted + " 人"
+                        + (missingAdmissionTime > 0 ? "；入科时间缺失 " + missingAdmissionTime + " 人未计" : "")));
+        metrics.add(riskMetric("pipeHigh", "管道高风险", pipeHigh, pipeAssessed, pipeUnassessed,
+                pipeStale, opoAvailable, asOfText, excludeOpoNote));
+        metrics.add(riskMetric("nutritionHigh", "营养高风险", nutritionHigh, nutritionAssessed,
+                nutritionUnassessed, nutritionStale, opoAvailable, asOfText, excludeOpoNote));
+        if (vteAvailable) {
+            metrics.add(riskMetric("vteHigh", "VTE高风险", vteHigh, vteAssessed, vteUnassessed,
+                    vteStale, opoAvailable, asOfText,
+                    excludeOpoNote + (missingHisPid > 0
+                            ? "；无住院标识 " + missingHisPid + " 人 VTE 无法核对" : "")));
+        } else {
+            metrics.add(metric("vteHigh", "VTE高风险", null, "人", "current", "unavailable", false, asOfText,
+                    null, null, "VTE 数据源未启用或查询失败，指标不可用"));
+        }
         metrics.add(metric("attention", "重点关注（规则生成）", attentionIds.size(), "人", "current",
-                "partial", true, asOfText, attentionIds.size(), 0,
-                "规则=新收/呼吸机/跌倒高/压疮高 并集；非人工重点标记"));
+                "partial", true, asOfText, inDeptCount, 0,
+                excludeOpoNote + "；规则=本班新收/呼吸机/跌倒高/压疮高 并集，非人工重点标记"));
         metrics.add(metric("transferred", "转出", transferredCount, "人", "event-window", "partial", true,
-                asOfText, transferredCount, 0, "离科分类基于死亡时间与离院方式判定，口径待院内核实"));
+                asOfText, transferredCount, departedUnknownCount, "含「其他」标记患者（带标识）；离科方式待院内核实"));
         metrics.add(metric("discharged", "出院", dischargedCount, "人", "event-window", "partial", true,
-                asOfText, dischargedCount, 0, "离科分类基于死亡时间与离院方式判定，口径待院内核实"));
-        metrics.add(metric("died", "死亡", diedCount, "人", "event-window", "partial", true, asOfText, diedCount, 0,
-                "离科分类基于死亡时间与离院方式判定，口径待院内核实"));
-        metrics.add(metric("surgery", "手术入科", surgeryCount, "人", "current", "ok", true, asOfText, surgeryCount, 0, "入科类型含手术"));
-        metrics.add(metric("transferIn", "转入入科", transferInCount, "人", "current", "ok", true, asOfText, transferInCount, 0, "入科类型含转入"));
-        metrics.add(metric("fallUnassessed", "跌倒未评估", fallUnassessed, "人", "current", "ok", true, asOfText, fallUnassessed, 0, "未评估≠低风险"));
-        metrics.add(metric("pressureUnassessed", "压疮未评估", pressureUnassessed, "人", "current", "ok", true, asOfText, pressureUnassessed, 0, "未评估≠低风险"));
+                asOfText, dischargedCount, departedUnknownCount, "含「其他」标记患者（带标识）；离科方式待院内核实"));
+        metrics.add(metric("died", "死亡", diedCount, "人", "event-window", "partial", true, asOfText,
+                diedCount, departedUnknownCount, "死亡时间在事件窗内；含「其他」标记患者（带标识）"));
+        metrics.add(metric("departedUnknown", "离科（方式未明）", departedUnknownCount, "人", "event-window",
+                "partial", true, asOfText, departedUnknownCount, 0, "离院方式缺失或无法识别，未计入转出/出院"));
+        metrics.add(metric("surgery", "手术入科", surgeryCount, "人", "current",
+                (missingAdmissionType > 0 || !opoAvailable) ? "partial" : "ok", true, asOfText,
+                inDeptCount - missingAdmissionType, missingAdmissionType,
+                excludeOpoNote + "；入科类型含手术"));
+        metrics.add(metric("transferIn", "转入入科", transferInCount, "人", "current",
+                (missingAdmissionType > 0 || !opoAvailable) ? "partial" : "ok", true, asOfText,
+                inDeptCount - missingAdmissionType, missingAdmissionType,
+                excludeOpoNote + "；入科类型含转入"));
+        metrics.add(unassessedMetric("fallUnassessed", "跌倒未评估", fallAssessed, fallUnassessed, opoAvailable, asOfText));
+        metrics.add(unassessedMetric("pressureUnassessed", "压疮未评估", pressureAssessed, pressureUnassessed, opoAvailable, asOfText));
+        metrics.add(unassessedMetric("pipeUnassessed", "管道未评估", pipeAssessed, pipeUnassessed, opoAvailable, asOfText));
+        metrics.add(unassessedMetric("nutritionUnassessed", "营养未评估", nutritionAssessed, nutritionUnassessed, opoAvailable, asOfText));
+        metrics.add(vteAvailable
+                ? unassessedMetric("vteUnassessed", "VTE未评估", vteAssessed, vteUnassessed, opoAvailable, asOfText)
+                : metric("vteUnassessed", "VTE未评估", null, "人", "current", "unavailable", false, asOfText,
+                null, null, "VTE 数据源未启用或查询失败，指标不可用"));
         if (criticalAvailable) {
+            String criticalQuality = (criticalUnknownPatients > 0 || criticalUnknownTotal > 0)
+                    ? "partial" : "ok";
+            String criticalNote = "含「其他」标记患者"
+                    + (criticalUnknownPatients > 0
+                    ? "；无住院标识 " + criticalUnknownPatients + " 人无法核对" : "")
+                    + (criticalUnknownTotal > 0
+                    ? "；状态无法识别 " + criticalUnknownTotal + " 项未计入未闭环" : "");
+            int criticalKnown = patients.size() - criticalUnknownPatients;
             metrics.add(withAffected(metric("criticalPending", "未闭环危急值", criticalPendingTotal, "项", "current",
-                    "ok", true, asOfText, criticalPendingTotal, 0,
-                    "判定=criticalValue.status 未闭环；未闭环不受事件窗限制，其中跨班承接 "
-                            + criticalCarriedTotal + " 项"), criticalPendingIds.size()));
+                    criticalQuality, true, asOfText, criticalKnown, criticalUnknownPatients,
+                    "未闭环不受事件窗限制，其中跨班承接 " + criticalCarriedTotal + " 项；" + criticalNote),
+                    criticalPendingIds.size()));
             metrics.add(withAffected(metric("criticalCarried", "跨班承接未闭环", criticalCarriedTotal, "项", "current",
-                    "ok", true, asOfText, criticalCarriedTotal, 0,
-                    "发布于事件窗之前且仍未闭环，由上一班承接至本班"), criticalCarriedIds.size()));
+                    criticalQuality, true, asOfText, criticalKnown, criticalUnknownPatients,
+                    "发布于事件窗之前且仍未闭环，由上一班承接至本班；" + criticalNote),
+                    criticalCarriedIds.size()));
             metrics.add(withAffected(metric("criticalHandled", "本窗已处置危急值", criticalHandledTotal, "项", "event-window",
-                    "ok", true, asOfText, criticalHandledTotal, 0,
-                    "事件窗 " + formatTime(eventFrom) + " ~ " + formatTime(eventTo)
-                            + " 内已闭环的危急值"), criticalHandledIds.size()));
+                    criticalQuality, true, asOfText, criticalKnown, criticalUnknownPatients,
+                    "处置时间在事件窗内且已闭环；" + criticalNote), criticalHandledIds.size()));
         } else {
             metrics.add(metric("criticalPending", "未闭环危急值", null, "项", "current", "unavailable",
-                    false, asOfText, null, null, "criticalValue 查询失败，指标不可用"));
+                    false, asOfText, null, null, "危急值查询失败，指标不可用"));
             metrics.add(metric("criticalCarried", "跨班承接未闭环", null, "项", "current", "unavailable",
-                    false, asOfText, null, null, "criticalValue 查询失败，指标不可用"));
+                    false, asOfText, null, null, "危急值查询失败，指标不可用"));
             metrics.add(metric("criticalHandled", "本窗已处置危急值", null, "项", "event-window", "unavailable",
-                    false, asOfText, null, null, "criticalValue 查询失败，指标不可用"));
+                    false, asOfText, null, null, "危急值查询失败，指标不可用"));
         }
         metrics.add(metric("pendingTasks", "未完成待办", null, "项", "current", "unavailable", false, asOfText,
-                null, null, "待办数据源未接入（P1）"));
+                null, null, "待办数据源未接入"));
         metrics.add(metric("keyFlagged", "重点交班（人工标记）", null, "人", "current", "unavailable", false, asOfText,
-                null, null, "人工重点标记数据源未接入（P1）；请使用“重点关注（规则生成）”"));
+                null, null, "人工重点标记数据源未接入；请使用“重点关注（规则生成）”"));
 
         // 9. 快照与下钻
         OverviewSnapshot snapshot = new OverviewSnapshot();
@@ -545,15 +633,20 @@ public class DeptOverviewService {
         metricPatientIds.put("pressureHigh", pressureHighIds);
         metricPatientIds.put("newAdmissions", newInDeptIds);
         metricPatientIds.put("attention", attentionIds);
-        metricPatientIds.put("surgery", patients.stream().filter(OverviewPatient::getSurgeryAdmission)
+        metricPatientIds.put("surgery", patients.stream()
+                .filter(p -> !Boolean.TRUE.equals(p.getOpo()) && p.getSurgeryAdmission())
                 .map(OverviewPatient::getId).collect(Collectors.toList()));
-        metricPatientIds.put("transferIn", patients.stream().filter(OverviewPatient::getTransferIn)
+        metricPatientIds.put("transferIn", patients.stream()
+                .filter(p -> !Boolean.TRUE.equals(p.getOpo()) && p.getTransferIn())
                 .map(OverviewPatient::getId).collect(Collectors.toList()));
         metricPatientIds.put("pipeHigh", highIds(patients, OverviewPatient::getPipeLevel));
         metricPatientIds.put("nutritionHigh", highIds(patients, OverviewPatient::getNutritionLevel));
         metricPatientIds.put("vteHigh", highIds(patients, OverviewPatient::getVteLevel));
-        metricPatientIds.put("fallUnassessed", levelIds(patients, "none", OverviewPatient::getFallLevel));
-        metricPatientIds.put("pressureUnassessed", levelIds(patients, "none", OverviewPatient::getPressureLevel));
+        metricPatientIds.put("fallUnassessed", unassessedIds(patients, OverviewPatient::getFallLevel));
+        metricPatientIds.put("pressureUnassessed", unassessedIds(patients, OverviewPatient::getPressureLevel));
+        metricPatientIds.put("pipeUnassessed", unassessedIds(patients, OverviewPatient::getPipeLevel));
+        metricPatientIds.put("nutritionUnassessed", unassessedIds(patients, OverviewPatient::getNutritionLevel));
+        metricPatientIds.put("vteUnassessed", unassessedIds(patients, OverviewPatient::getVteLevel));
         metricPatientIds.put("criticalPending", criticalPendingIds);
         metricPatientIds.put("criticalCarried", criticalCarriedIds);
         metricPatientIds.put("criticalHandled", criticalHandledIds);
@@ -563,15 +656,19 @@ public class DeptOverviewService {
         metricDepartureIds.put("transferred", transferredIds);
         metricDepartureIds.put("discharged", dischargedIds);
         metricDepartureIds.put("died", diedIds);
+        metricDepartureIds.put("departedUnknown", departedUnknownIds);
         metricDepartureIds.put("newAdmissions", newDepartedIds);
         snapshot.setMetricDepartureIds(metricDepartureIds);
 
-        qualityNotes.add("SSO 后端鉴权未接入：当前按来源校验+只读展示，鉴权为联调项");
+        qualityNotes.add("登录鉴权未接入：当前为只读展示，正式使用前需完成鉴权联调");
         Map<String, Object> quality = new LinkedHashMap<>();
         quality.put("overall", qualityNotes.isEmpty() ? "ok" : "degraded");
         quality.put("notes", qualityNotes);
         quality.put("eventWindow", formatTime(eventFrom) + " ~ " + formatTime(eventTo) + "（含起点不含终点）");
         quality.put("eventWindowLabel", windowLabel);
+        quality.put("changesTotal", changesTotal);
+        quality.put("changesReturned", changes.size());
+        quality.put("changesTruncated", changesTotal > changes.size());
         snapshot.setQuality(quality);
         snapshot.setRefreshSeconds(refreshSeconds);
         snapshot.setLongStayDays(cardDetailService.getLongStayDays());
@@ -631,6 +728,8 @@ public class DeptOverviewService {
                 if (hasTypeFilter() && !typeMatches(bind)) {
                     continue;
                 }
+                Date bindTime = toDate(bind.get("bindTime"));
+                if (bindTime != null && bindTime.after(asOf)) continue; // 未来绑定不算在用
                 Object raw = bind.get(ventilatorUnbindField);
                 Object deviceID = bind.get("deviceID");
                 String pid = String.valueOf(bind.get("pid"));
@@ -650,11 +749,11 @@ public class DeptOverviewService {
                 }
             }
         } catch (Exception ex) {
-            qualityNotes.add("deviceBind 查询失败：" + ex.getMessage());
+            qualityNotes.add("呼吸机设备记录查询失败，呼吸机指标暂不可用");
             return null;
         }
         if (unparseable > 0) {
-            qualityNotes.add("deviceBind 解绑时间无法解析 " + unparseable + " 条，未计入呼吸机");
+            qualityNotes.add("呼吸机解绑时间无法解析 " + unparseable + " 条，未计入呼吸机");
         }
         return result;
     }
@@ -669,31 +768,34 @@ public class DeptOverviewService {
     private VentCaptureInfo findVentCaptures(Set<String> candidates, Date asOf, List<String> qualityNotes) {
         VentCaptureInfo info = new VentCaptureInfo();
         Set<String> modeCodes = Arrays.stream(ventilatorModeCodesRaw.split(","))
-                .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toSet());
+                .map(String::trim).filter(v -> !v.isEmpty()).collect(Collectors.toSet());
         if (candidates.isEmpty() || modeCodes.isEmpty()) {
             return info;
         }
+        Date windowStart = new Date(asOf.getTime() - ventilatorCaptureWindowHours * 3600_000L);
         try {
-            // 1. 最新非空模式：valid=true，time 倒序，每 pid 取首条非空 strVal
+            // 最新非空模式：只取采集时效窗内且不晚于当前时刻的采集，未来采集不算，过期模式不展示
             Criteria modeBase = Criteria.where("pid").in(candidates)
                     .and("code").in(modeCodes).and("valid").is(true)
-                    .and("strVal").nin("", null);
+                    .and("strVal").nin("", null)
+                    .and("time").gte(windowStart).lte(asOf);
             Aggregation agg = Aggregation.newAggregation(
                     Aggregation.match(modeBase),
                     Aggregation.sort(Sort.Direction.DESC, "time"),
-                    Aggregation.group("pid").first("strVal").as("mode"));
+                    Aggregation.group("pid").first("strVal").as("mode").first("time").as("modeTime"));
             for (Document d : mongoTemplate.aggregate(agg, bedsideCollection, Document.class)) {
                 Object pid = d.get("_id");
                 Object mode = d.get("mode");
                 if (pid != null && !isBlankValue(mode)) {
                     info.modes.put(String.valueOf(pid), String.valueOf(mode).trim());
+                    Date modeTime = toDate(d.get("modeTime"));
+                    if (modeTime != null) info.modeTimes.put(String.valueOf(pid), modeTime);
                 }
             }
-            // 2. 采集窗内在用：窗口内有任意有效采集 → 视为呼吸机在用（覆盖固定呼吸机）
-            Date windowStart = new Date(asOf.getTime() - ventilatorCaptureWindowHours * 3600_000L);
+            // 采集窗内在用：窗口内有任意有效采集 → 视为呼吸机在用（覆盖固定呼吸机）
             Criteria activeBase = Criteria.where("pid").in(candidates)
                     .and("code").in(modeCodes).and("valid").is(true)
-                    .and("time").gte(windowStart);
+                    .and("time").gte(windowStart).lte(asOf);
             Query activeQuery = new Query(activeBase);
             activeQuery.fields().include("pid");
             for (Document d : mongoTemplate.find(activeQuery, Document.class, bedsideCollection)) {
@@ -703,63 +805,91 @@ public class DeptOverviewService {
                 }
             }
         } catch (Exception ex) {
-            qualityNotes.add("bedside 呼吸模式采集查询失败：" + ex.getMessage());
+            qualityNotes.add("呼吸模式采集查询失败，本次呼吸机仅按设备绑定统计");
             return null;
         }
         return info;
     }
 
-    /** bedside 呼吸模式采集结果：pid → 最新非空模式；采集窗内在用的 pid 集合 */
+    /** 呼吸模式采集结果：pid → 时效窗内最新非空模式及采集时间；采集窗内在用的 pid 集合 */
     private static class VentCaptureInfo {
         final Map<String, String> modes = new HashMap<>();
+        final Map<String, Date> modeTimes = new HashMap<>();
         final Set<String> recentPids = new HashSet<>();
     }
 
-    private List<DepartureEvent> findDepartures(String deptCode, Date from, Date to, List<String> qualityNotes) {
+    private List<DepartureEvent> findDepartures(String deptCode, Date from, Date to,
+                                                Map<String, Document> opoMarks,
+                                                List<String> qualityNotes) {
         List<DepartureEvent> events = new ArrayList<>();
         if (departureTimeFields == null) {
             departureTimeFields = Arrays.stream(departureTimeFieldsRaw.split(","))
-                    .map(String::trim).filter(s -> !s.isEmpty()).toArray(String[]::new);
+                    .map(String::trim).filter(v -> !v.isEmpty()).toArray(String[]::new);
         }
         if (departureTimeFields.length == 0) {
-            qualityNotes.add("离科事件时间字段未配置，转出/出院/死亡显示不可用");
+            qualityNotes.add("离科事件时间未配置，转出/出院/死亡暂不可用");
             return events;
         }
         try {
-            Criteria[] windowEach = Arrays.stream(departureTimeFields)
-                    .map(f -> Criteria.where(f).gte(from).lt(to))
-                    .toArray(Criteria[]::new);
+            List<Criteria> branches = new ArrayList<>();
+            for (String field : departureTimeFields) {
+                branches.add(Criteria.where(field).gte(from).lt(to));
+            }
+            branches.add(Criteria.where("deathTime").gte(from).lt(to));
             Criteria criteria = Criteria.where("deptCode").is(deptCode)
-                    .andOperator(new Criteria().orOperator(windowEach));
+                    .and("status").ne("admitted")
+                    .andOperator(new Criteria().orOperator(branches.toArray(new Criteria[0])));
             List<Document> docs = mongoTemplate.find(new Query(criteria), Document.class, patientCollection);
             for (Document doc : docs) {
+                if ("admitted".equals(doc.getString("status"))) continue;
                 DepartureEvent event = new DepartureEvent();
                 event.setId(valueAsId(doc.get("_id")));
                 event.setBed(doc.getString("hisBed"));
                 event.setName(doc.getString("name"));
-                Date time = firstDate(doc, departureTimeFields);
-                event.setTime(time);
                 event.setAdmissionTime(doc.getDate("icuAdmissionTime"));
+                event.setOpo(OpoMarkService.markAppliesTo(
+                        opoMarks == null ? null : opoMarks.get(event.getId()),
+                        doc.getString("hisPid"), event.getAdmissionTime()));
                 Date deathTime = doc.getDate("deathTime");
+                boolean deathInWindow = deathTime != null
+                        && !deathTime.before(from) && deathTime.before(to);
                 String dischargedType = doc.getString("dischargedType");
-                if (deathTime != null) {
+                // 事件时间用命中窗的字段：死亡用死亡时间，其余用第一个落在窗内的离科时间
+                Date hitTime = null;
+                for (String field : departureTimeFields) {
+                    Date value = toDate(doc.get(field));
+                    if (value != null && !value.before(from) && value.before(to)) {
+                        hitTime = value;
+                        break;
+                    }
+                }
+                if (deathInWindow) {
                     event.setType("died");
                     event.setTypeLabel("死亡");
+                    event.setTime(deathTime);
                 } else if (dischargedType != null && dischargedType.contains("转")) {
                     event.setType("transferred");
                     event.setTypeLabel("转出");
-                } else {
+                    event.setTime(hitTime);
+                } else if (dischargedType != null && (dischargedType.contains("出院")
+                        || dischargedType.contains("离院") || dischargedType.contains("回家"))) {
                     event.setType("discharged");
                     event.setTypeLabel("出院");
+                    event.setTime(hitTime);
+                } else {
+                    event.setType("departedUnknown");
+                    event.setTypeLabel("离科（方式未明）");
+                    event.setTime(hitTime);
                 }
-                event.setSourceType(dischargedType);
+                if (event.getTime() == null) continue;
+                event.setSourceType(blankToNull(dischargedType));
                 events.add(event);
             }
-            if (!docs.isEmpty()) {
-                qualityNotes.add("离科分类基于 deathTime/dischargedType 最佳努力，转出/出院口径待院内核实");
+            if (!events.isEmpty()) {
+                qualityNotes.add("离科分类按死亡时间与离院方式判定，口径待院内核实");
             }
         } catch (Exception ex) {
-            qualityNotes.add("离科事件查询失败：" + ex.getMessage());
+            qualityNotes.add("离科事件查询失败，转出/出院/死亡暂不可用");
         }
         events.sort(Comparator.comparing(DepartureEvent::getTime,
                 Comparator.nullsLast(Comparator.reverseOrder())));
@@ -805,11 +935,13 @@ public class DeptOverviewService {
         return groups;
     }
 
-    private void applyLevel(OverviewPatient p, String which, RiskAssessment risk) {
+    private void applyLevel(OverviewPatient p, String which, RiskAssessment risk, Date asOf) {
         String level = risk == null ? "none" : (risk.getLevel() == null ? "unknown" : risk.getLevel());
+        boolean stale = risk != null && PatientRiskService.isStale(risk.getAssessTime(), asOf);
         switch (which) {
             case "fall":
                 p.setFallLevel(level);
+                p.setFallStale(risk == null ? null : stale);
                 if (risk != null) {
                     p.setFallResult(risk.getResult());
                     p.setFallScore(risk.getScore());
@@ -818,6 +950,7 @@ public class DeptOverviewService {
                 break;
             case "pressure":
                 p.setPressureLevel(level);
+                p.setPressureStale(risk == null ? null : stale);
                 if (risk != null) {
                     p.setPressureResult(risk.getResult());
                     p.setPressureScore(risk.getScore());
@@ -826,23 +959,56 @@ public class DeptOverviewService {
                 break;
             case "pipe":
                 p.setPipeLevel(level);
+                p.setPipeStale(risk == null ? null : stale);
+                if (risk != null) {
+                    p.setPipeResult(risk.getResult());
+                    p.setPipeAssessTime(risk.getAssessTime());
+                }
                 break;
             case "nutrition":
                 p.setNutritionLevel(level);
+                p.setNutritionStale(risk == null ? null : stale);
+                if (risk != null) {
+                    p.setNutritionResult(risk.getResult());
+                    p.setNutritionAssessTime(risk.getAssessTime());
+                }
                 break;
             default:
                 break;
         }
     }
 
+    /** 已评估 = 有明确等级（高/中/低）；未评估与未知等级都计入 unknown。 */
+    static boolean isAssessed(String level) {
+        return "high".equals(level) || "medium".equals(level) || "low".equals(level);
+    }
+
+    private MetricValue riskMetric(String key, String label, int high, int assessed, int unassessed,
+                                   int stale, boolean opoAvailable, String asOf, String note) {
+        String quality = (unassessed > 0 || stale > 0 || !opoAvailable) ? "partial" : "ok";
+        String fullNote = note + "；已评估 " + assessed + " 人，未评估/未知 " + unassessed
+                + " 人（未评估≠低风险）" + (stale > 0 ? "；评估已过期 " + stale + " 人" : "");
+        return metric(key, label, high, "人", "current", quality, true, asOf,
+                assessed, unassessed, fullNote);
+    }
+
+    private MetricValue unassessedMetric(String key, String label, int assessed, int unassessed,
+                                         boolean opoAvailable, String asOf) {
+        return metric(key, label, unassessed, "人", "current",
+                opoAvailable ? "ok" : "partial", true, asOf, assessed, unassessed,
+                "不含「其他」标记患者；含未评估与等级未知，未评估≠低风险");
+    }
+
     private List<String> highIds(List<OverviewPatient> patients, java.util.function.Function<OverviewPatient, String> getter) {
-        return patients.stream().filter(p -> "high".equals(getter.apply(p)))
+        return patients.stream()
+                .filter(p -> !Boolean.TRUE.equals(p.getOpo()) && "high".equals(getter.apply(p)))
                 .map(OverviewPatient::getId).collect(Collectors.toList());
     }
 
-    private List<String> levelIds(List<OverviewPatient> patients, String level,
-                                  java.util.function.Function<OverviewPatient, String> getter) {
-        return patients.stream().filter(p -> level.equals(getter.apply(p)))
+    private List<String> unassessedIds(List<OverviewPatient> patients,
+                                       java.util.function.Function<OverviewPatient, String> getter) {
+        return patients.stream()
+                .filter(p -> !Boolean.TRUE.equals(p.getOpo()) && !isAssessed(getter.apply(p)))
                 .map(OverviewPatient::getId).collect(Collectors.toList());
     }
 
@@ -861,9 +1027,9 @@ public class DeptOverviewService {
         m.setKnownCount(known);
         m.setUnknownCount(unknown);
         m.setNotApplicableCount(0);
-        if (known != null) {
-            int total = known + (unknown == null ? 0 : unknown);
-            m.setCoverage(total == 0 ? 1.0 : Math.round(known * 1000.0 / total) / 1000.0);
+        if (known != null && unknown != null) {
+            int total = known + unknown;
+            m.setCoverage(total == 0 ? null : Math.round(known * 1000.0 / total) / 1000.0);
         }
         m.setNote(note);
         return m;
@@ -900,12 +1066,91 @@ public class DeptOverviewService {
                 .anyMatch(v -> v.equalsIgnoreCase(actual));
     }
 
+    /** 查询失败返回 null（与空配置区分，调用方按不可用展示，不显 0 张）。 */
     private List<ConfigBed> safeBeds(String deptCode) {
         try {
             return configBedRepository.findByDeptCode(deptCode);
         } catch (Exception ex) {
-            return Collections.emptyList();
+            return null;
         }
+    }
+
+    static List<ConfigBed> dedupeBeds(List<ConfigBed> beds, List<String> qualityNotes) {
+        Map<String, ConfigBed> byKey = new LinkedHashMap<>();
+        int duplicates = 0;
+        for (ConfigBed bed : beds) {
+            String key = bedKey(bed.getHisName());
+            if (key.isEmpty()) key = bedKey(bed.getShowName());
+            if (key.isEmpty()) continue;
+            if (byKey.putIfAbsent(key, bed) != null) duplicates++;
+        }
+        if (duplicates > 0 && qualityNotes != null) {
+            qualityNotes.add("床位配置有重复 " + duplicates + " 张，已去重计数");
+        }
+        return new ArrayList<>(byKey.values());
+    }
+
+    /**
+     * 床号归一键：保留完整床号只去前导零与分隔符，1A 与 1B、A01 与 B01 不碰撞；
+     * 01 与 1、01A 与 1A 视为同一张床。
+     */
+    static String bedKey(String value) {
+        if (value == null) return "";
+        String text = value.trim().toUpperCase().replaceAll("[\\s\\-_]", "");
+        if (text.isEmpty()) return "";
+        java.util.regex.Matcher numeric = java.util.regex.Pattern.compile("^0*(\\d+)(.*)$").matcher(text);
+        if (numeric.matches()) {
+            return numeric.group(1) + numeric.group(2);
+        }
+        java.util.regex.Matcher alphaNumeric = java.util.regex.Pattern.compile("^([A-Z]+)0*(\\d+)$").matcher(text);
+        if (alphaNumeric.matches()) {
+            return alphaNumeric.group(1) + alphaNumeric.group(2);
+        }
+        return text;
+    }
+
+    /** 同一住院标识多条在科记录去重：保留入科时间最新一条，并记质量说明。 */
+    static List<Document> dedupeAdmitted(List<Document> docs, List<String> qualityNotes) {
+        Map<String, Document> byHisPid = new LinkedHashMap<>();
+        List<Document> result = new ArrayList<>();
+        int duplicates = 0;
+        for (Document doc : docs) {
+            String hisPid = doc.getString("hisPid");
+            if (hisPid == null || hisPid.trim().isEmpty()) {
+                result.add(doc);
+                continue;
+            }
+            String key = hisPid.trim();
+            Document prev = byHisPid.get(key);
+            if (prev == null) {
+                byHisPid.put(key, doc);
+                result.add(doc);
+            } else {
+                duplicates++;
+                Date prevTime = prev.getDate("icuAdmissionTime");
+                Date time = doc.getDate("icuAdmissionTime");
+                if (time != null && (prevTime == null || time.after(prevTime))) {
+                    result.set(result.indexOf(prev), doc);
+                    byHisPid.put(key, doc);
+                }
+            }
+        }
+        if (duplicates > 0 && qualityNotes != null) {
+            qualityNotes.add("同一患者在科记录重复 " + duplicates + " 条，已去重计数");
+        }
+        return result;
+    }
+
+    static String normalizeGender(Object raw) {
+        if (raw == null) return null;
+        String text = String.valueOf(raw).trim();
+        if (text.equals("男") || text.equalsIgnoreCase("Male") || text.equalsIgnoreCase("M") || text.equals("1")) {
+            return "男";
+        }
+        if (text.equals("女") || text.equalsIgnoreCase("Female") || text.equalsIgnoreCase("F") || text.equals("2")) {
+            return "女";
+        }
+        return null;
     }
 
     public static Date[] defaultEventWindow(Date now) {
@@ -1044,26 +1289,26 @@ public class DeptOverviewService {
         }
     }
 
-    private static Integer calcAge(Date birthday) {
-        if (birthday == null) {
+    private static Integer calcAge(Date birthday, Date asOf) {
+        if (birthday == null || asOf == null || birthday.after(asOf)) {
             return null;
         }
         LocalDate birth = birthday.toInstant().atZone(HOSPITAL_ZONE).toLocalDate();
-        LocalDate today = LocalDate.now(HOSPITAL_ZONE);
+        LocalDate today = asOf.toInstant().atZone(HOSPITAL_ZONE).toLocalDate();
         int age = today.getYear() - birth.getYear();
         if (today.getMonthValue() < birth.getMonthValue()
                 || (today.getMonthValue() == birth.getMonthValue() && today.getDayOfMonth() < birth.getDayOfMonth())) {
             age--;
         }
-        return Math.max(0, age);
+        return age < 0 ? null : age;
     }
 
     /**
      * 入科天数：按自然日、含当天计。当天入科 = 1 天。
      */
-    private static int calendarDaysInclusive(Date asOf, Date admission) {
-        if (asOf == null || admission == null) {
-            return 1;
+    private static Integer calendarDaysInclusive(Date asOf, Date admission) {
+        if (asOf == null || admission == null || admission.after(asOf)) {
+            return null;
         }
         LocalDate asOfDay = ZonedDateTime.ofInstant(asOf.toInstant(), HOSPITAL_ZONE).toLocalDate();
         LocalDate admitDay = ZonedDateTime.ofInstant(admission.toInstant(), HOSPITAL_ZONE).toLocalDate();

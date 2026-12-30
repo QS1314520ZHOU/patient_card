@@ -24,7 +24,11 @@
   let opoMode = null; // null | 'mark' | 'preset'
   let opoChecked = new Set();
   let opoPresetChecked = new Set();
-  let hostAccount = '';
+  let hostAccount = ''; // 仅作显示，不作可信操作人落库
+  let opoLoadFailed = false;
+  let bedsLoadFailed = false;
+  let opoSaving = false;
+  let lastUpdatedText = '';
   let refreshTimer = null;
   let handshakeTimer = null;
   let handshakeTried = 0;
@@ -96,10 +100,22 @@
     return value == null ? '' : String(value).trim();
   }
 
+  /** 外发目标 Origin：document.referrer 的 Origin；没有则返回空（不发敏感标识）。 */
+  function referrerOrigin() {
+    try {
+      if (document.referrer) {
+        const origin = new URL(document.referrer).origin;
+        if (origin && origin !== 'null') return origin;
+      }
+    } catch (_) { /* invalid referrer */ }
+    return '';
+  }
+
   function sendReady() {
     if (window.parent === window) return;
-    window.parent.postMessage({ type: 'SmartCareReady' }, '*');
-    window.parent.postMessage({ type: 'patient-card-ready' }, '*');
+    const target = referrerOrigin() || '*'; // 握手不含患者标识
+    window.parent.postMessage({ type: 'SmartCareReady' }, target);
+    window.parent.postMessage({ type: 'patient-card-ready' }, target);
   }
 
   function stopHandshake() {
@@ -134,9 +150,16 @@
     grid.hidden = false;
   }
 
+  function genderText(gender) {
+    if (gender === 'Male' || gender === '男' || gender === '1' || gender === 'M') return '男';
+    if (gender === 'Female' || gender === '女' || gender === '2' || gender === 'F') return '女';
+    return '—';
+  }
+
   function avatarSrc(age, gender) {
-    const g = gender === 'Male' || gender === '男' || gender === '1' || gender === 'M' ? 'man' : 'woman';
-    if (!age || age === 0) return `assets/baby-${g}.png`;
+    const g = genderText(gender) === '男' ? 'man' : 'woman';
+    if (age == null) return `assets/adult-${g}.png`;
+    if (age === 0) return `assets/baby-${g}.png`;
     if (age <= 6) return `assets/toddler-${g}.png`;
     if (age <= 14) return `assets/child-${g}.png`;
     if (age <= 16) return `assets/teen-${g}.png`;
@@ -146,24 +169,28 @@
   }
 
   function ageOf(birthday) {
-    if (!birthday) return 0;
-    const birth = new Date(birthday);
-    if (Number.isNaN(birth.getTime())) return 0;
-    const now = new Date();
+    if (!birthday) return null;
+    const birth = hospitalDate(birthday);
+    if (!birth) return null;
+    const nowMs = serverNow() == null ? Date.now() : serverNow();
+    if (birth.getTime() > nowMs) return null;
+    const now = new Date(nowMs);
     let age = now.getFullYear() - birth.getFullYear();
     const m = now.getMonth() - birth.getMonth();
     if (m < 0 || (m === 0 && now.getDate() < birth.getDate())) age--;
-    return Math.max(0, age);
+    return age < 0 ? null : age;
   }
 
   /** 入科天数：自然日含当天，当天入科 = 1 天 */
   function icuDays(p) {
     const t = p.icuAdmissionTime || p.admissionTime;
-    if (!t) return 1;
-    const d = new Date(t);
-    if (Number.isNaN(d.getTime())) return 1;
+    if (!t) return null;
+    const d = hospitalDate(t);
+    if (!d) return null;
+    const nowMs = serverNow() == null ? Date.now() : serverNow();
+    if (d.getTime() > nowMs) return null;
     const startOfDay = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
-    const diff = Math.floor((startOfDay(new Date()) - startOfDay(d)) / 86400000);
+    const diff = Math.floor((startOfDay(new Date(nowMs)) - startOfDay(d)) / 86400000);
     return Math.max(1, diff + 1);
   }
 
@@ -181,14 +208,27 @@
     return Number.isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
   }
 
-  /** 床号归一化：去掉前导零与非数字，避免 hisName=1 / showName=01 对不上 */
+  /** 床号归一键：保留完整床号只去前导零，1A 与 1B、A01 与 B01 不碰撞；01 与 1 同床 */
   function bedKey(value) {
-    const n = bedSort(value);
-    return n === Number.MAX_SAFE_INTEGER ? String(value || '') : String(n);
+    const text = String(value == null ? '' : value).trim().toUpperCase().replace(/[\s\-_]/g, '');
+    if (!text) return '';
+    const numeric = text.match(/^0*(\d+)(.*)$/);
+    if (numeric) return numeric[1] + numeric[2];
+    const alpha = text.match(/^([A-Z]+)0*(\d+)$/);
+    if (alpha) return alpha[1] + alpha[2];
+    return text;
   }
 
+  /** 只认后端等级，不用结论原文正则覆盖（否定词等已在后端判定） */
   function isHigh(risk) {
-    return !!risk && (risk.level === 'high' || /极度风险|极度危险|高度危险|高危|高风险/.test(risk.result || ''));
+    return !!risk && risk.level === 'high';
+  }
+
+  function riskStale(risk) {
+    if (!risk || !risk.assessTime) return false;
+    const t = hospitalDate(risk.assessTime);
+    const now = serverNow() == null ? Date.now() : serverNow();
+    return !!t && now - t.getTime() > 48 * 3600 * 1000;
   }
 
   function fmtMl(v) {
@@ -234,7 +274,7 @@
   function buildTags(p) {
     const alert = [];
     const soft = [];
-    // 危急值（DataCenter VI_ICU_ZYBR.VTEMC 原文）：实心红底置首位，空值不显示
+    // 危急值标识原文：实心红底置首位，空值不显示
     const vtemc = String(p.vteCritical == null ? '' : p.vteCritical);
     if (vtemc.trim()) {
       // 同时包含高/中时优先高；无法识别时用中性色，不推断等级。
@@ -248,11 +288,13 @@
     if (p.difficultAirway) alert.push({ t: '困难气道', c: 'alert-crit' });
     const iso = isolationTag(p.isolation);
     if (iso) soft.push(iso);
-    if (isHigh(p.pressureDamageRisk)) alert.push({ t: '压疮' + (p.pressureDamageRisk.result || '高危'), c: 'alert-high' });
-    if (isHigh(p.fallRisk)) alert.push({ t: '跌倒高危', c: 'alert-fall' });
-    if (isHigh(p.pipeRisk)) soft.push({ t: '导管高危', c: 'soft' });
-    if (isHigh(p.nutritionRisk)) soft.push({ t: '营养', c: 'soft' });
-    if (isHigh(p.vteRisk)) soft.push({ t: 'VTE', c: 'soft' });
+    const staleTag = (risk) => (riskStale(risk) ? '（已过期）' : '');
+    if (isHigh(p.pressureDamageRisk)) alert.push({ t: '压疮' + (p.pressureDamageRisk.result || '高危') + staleTag(p.pressureDamageRisk), c: 'alert-high' });
+    if (isHigh(p.fallRisk)) alert.push({ t: '跌倒高危' + staleTag(p.fallRisk), c: 'alert-fall' });
+    if (isHigh(p.pipeRisk)) soft.push({ t: '导管高危' + staleTag(p.pipeRisk), c: 'soft' });
+    if (isHigh(p.nutritionRisk)) soft.push({ t: '营养' + staleTag(p.nutritionRisk), c: 'soft' });
+    if (!p.hisPid) soft.push({ t: 'VTE未评估', c: 'soft', title: '无住院标识，VTE 无法核对' });
+    else if (isHigh(p.vteRisk)) soft.push({ t: 'VTE' + staleTag(p.vteRisk), c: 'soft' });
     const diet = dietLabel(p.diet);
     if (diet) soft.push({ t: diet, c: 'soft', title: `饮食：${diet}` });
     if (p.hospitalAdmission) soft.push({ t: '入', c: 'mute', title: '入院 / 外院' });
@@ -262,11 +304,22 @@
   }
 
   function groupKey(p) {
-    return (p.medicalGroup || '').trim() || '未分组';
+    const name = (p.medicalGroup || '').trim() || '未分组';
+    // 源医疗组叫「其他」时与占床标记组区分
+    return name === '其他' ? '其他（医疗组）' : name;
   }
 
   function isOpo(p) {
-    return (opoData.marks || []).some((m) => String(m.patientId) === String(p.id));
+    return (opoData.marks || []).some((m) => {
+      if (String(m.patientId) !== String(p.id)) return false;
+      if (m.hisPid && String(m.hisPid) !== String(p.hisPid || '')) return false;
+      if (m.admissionTime && p.icuAdmissionTime) {
+        const markTime = hospitalDate(m.admissionTime);
+        const admitTime = hospitalDate(p.icuAdmissionTime);
+        if (markTime && admitTime && Math.abs(markTime.getTime() - admitTime.getTime()) > 1000) return false;
+      }
+      return true;
+    });
   }
   function opoPatients() { return patients.filter(isOpo); }
   function patientBedKey(p) { return bedKey(p.bedNumber || p.hisBed || ''); }
@@ -280,11 +333,12 @@
       list = list.filter((p) => !isOpo(p) && groupKey(p) === groupFilter);
     }
     if (filter === 'opo') list = list.filter(isOpo);
-    if (filter === 'new') list = list.filter((p) => !!p.newAdmission);
-    if (filter === 'long') list = list.filter((p) => icuDays(p) >= 14);
-    if (filter === 'vent') list = list.filter((p) => p.ventilator);
-    if (filter === 'fall') list = list.filter((p) => isHigh(p.fallRisk));
-    if (filter === 'pressure') list = list.filter((p) => isHigh(p.pressureDamageRisk));
+    // 临床筛选与 KPI 同口径：排除「其他」标记患者
+    if (filter === 'new') list = list.filter((p) => !!p.newAdmission && !isOpo(p));
+    if (filter === 'long') list = list.filter((p) => icuDays(p) != null && icuDays(p) >= 14);
+    if (filter === 'vent') list = list.filter((p) => p.ventilator && !isOpo(p));
+    if (filter === 'fall') list = list.filter((p) => isHigh(p.fallRisk) && !isOpo(p));
+    if (filter === 'pressure') list = list.filter((p) => isHigh(p.pressureDamageRisk) && !isOpo(p));
     return list;
   }
 
@@ -293,10 +347,10 @@
     const alertHtml = alert.map((t) => `<span class="tag ${t.c}" title="${esc(t.title || t.t)}">${esc(t.t)}</span>`).join('');
     const softHtml = soft.map((t) => `<span class="tag ${t.c}" title="${esc(t.title || t.t)}">${esc(t.t)}</span>`).join('');
     const age = ageOf(p.birthday);
-    const gender = p.gender === 'Male' || p.gender === '男' || p.gender === '1' || p.gender === 'M' ? '男' : '女';
-    const gCls = gender === '男' ? 'male' : 'female';
+    const gender = genderText(p.gender);
+    const gCls = gender === '男' ? 'male' : gender === '女' ? 'female' : '';
     const days = icuDays(p);
-    const longStay = days >= 14;
+    const longStay = days != null && days >= 14;
     const diag = (p.clinicalDiagnosis || p.admissionDiagnosis || '').trim();
     const mrn = p.mrn || '';
     const admit = fmtShort(p.icuAdmissionTime || p.admissionTime);
@@ -334,7 +388,9 @@
           ${opo ? '<span class="pill-opo">其他</span>' : ''}
           ${isNew
             ? `<span class="pill-new" title="昨日08:00~今日08:00 入科且未超过24小时 · ${esc(admit)}">24h新收 ${esc(admit.length > 6 ? admit.slice(6) : admit)}</span>`
-            : `<span class="pill-days" title="入科 ${days} 天">入科${days}天</span>`}
+            : days == null
+              ? '<span class="pill-days" title="入科时间未记录">入科—天</span>'
+              : `<span class="pill-days" title="入科 ${days} 天">入科${days}天</span>`}
           ${longStay ? `<span class="pill-days long" title="ICU 住院已达 ${days} 天，晨会重点评估">长程</span>` : ''}
         </div>
       </header>
@@ -342,12 +398,12 @@
         <div class="profile">
           <img class="avatar" src="${esc(avatarSrc(age, p.gender))}" alt="" width="52" height="52" />
           <div class="gender ${gCls}">${gender}</div>
-          <div class="age">${age}岁</div>
+          <div class="age">${age == null ? '—岁' : age + '岁'}</div>
         </div>
         <div class="details">
           <div class="meta-line"><span>住院号 <b>${esc(mrn)}</b></span><span title="${esc(admit)}">入科 <b>${esc(admit)}</b></span></div>
           ${bodyStats ? `<div class="body-stats">${bodyStats}</div>` : ''}
-          <div class="patient-diag" title="${esc(diag)}">${esc(diag)}</div>
+          <div class="patient-diag" title="${esc(diag)}">${esc(diag || '暂无诊断')}</div>
           <div class="who-line"><b>${esc(doctor)}</b> · ${esc(opo ? '其他' : grp)}</div>
         </div>
       </div>
@@ -425,7 +481,7 @@
       const emptyAll = emptyBedNames();
       grid.innerHTML = emptyAll.length
         ? emptyAll.map((n) => emptyHtml(n)).join('')
-        : '<div style="padding:40px;text-align:center;color:#7D7A75">当前无空床</div>';
+        : `<div style="padding:40px;text-align:center;color:#7D7A75">${bedsLoadFailed || !beds.length ? '床位数据不可用，空床暂无法核对' : '当前无空床'}</div>`;
       return;
     }
 
@@ -450,9 +506,21 @@
     bindCards();
   }
 
+  function dedupedBeds() {
+    const seen = new Set();
+    return beds.filter((b) => {
+      const key = bedKey(b.hisName) || bedKey(b.showName);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
   function emptyBedNames(occupiedSet) {
-    const occupied = occupiedSet || new Set(patients.map((p) => bedKey(p.hisBed)).filter(Boolean));
-    return beds
+    if (bedsLoadFailed || !beds.length) return [];
+    const occupied = occupiedSet || new Set(patients
+      .flatMap((p) => [bedKey(p.hisBed), bedKey(p.bedNumber)]).filter(Boolean));
+    return dedupedBeds()
       .filter((b) => !occupied.has(bedKey(b.hisName)) && !occupied.has(bedKey(b.showName)))
       .map((b) => b.showName || b.hisName)
       .filter(Boolean);
@@ -636,24 +704,19 @@
     const inIframe = window.top && window.top !== window;
 
     if (inIframe) {
-      // IframeData：type + patientId + moduleId 一条消息带全
-      // 旧版宿主 select-patient 忽略 moduleId，再补 SmartCareNavigate + hash
-      const payload = {
-        type: 'select-patient',
-        patientId: keys.id,
-        moduleId: 'doctor-diagnosis-patient-review',
-      };
+      // 有宿主 Origin（referrer）才定向发送患者标识；没有时只发床号不发标识
+      const target = referrerOrigin();
+      const payload = target
+        ? { type: 'select-patient', patientId: keys.id, bed: keys.bed, moduleId: 'doctor-diagnosis-patient-review' }
+        : { type: 'select-patient', bed: keys.bed, moduleId: 'doctor-diagnosis-patient-review' };
+      const nav = target
+        ? { type: 'SmartCareNavigate', action: 'openPatientReview', patientId: keys.id, bed: keys.bed, moduleId: 'doctor-diagnosis-patient-review' }
+        : { type: 'SmartCareNavigate', action: 'openPatientReview', bed: keys.bed, moduleId: 'doctor-diagnosis-patient-review' };
       try {
-        window.top.postMessage(payload, '*');
-        window.parent.postMessage(payload, '*');
-        window.top.postMessage({
-          type: 'SmartCareNavigate',
-          moduleId: 'doctor-diagnosis-patient-review',
-        }, '*');
-        window.parent.postMessage({
-          type: 'SmartCareNavigate',
-          moduleId: 'doctor-diagnosis-patient-review',
-        }, '*');
+        window.top.postMessage(payload, target || '*');
+        window.parent.postMessage(payload, target || '*');
+        window.top.postMessage(nav, target || '*');
+        window.parent.postMessage(nav, target || '*');
       } catch (_) { /* ignore */ }
       await new Promise((r) => setTimeout(r, 1800));
       try {
@@ -718,27 +781,45 @@
   function renderKpi() {
     const opoCount = opoPatients().length;
     const inDept = patients.length - opoCount;
-    const openBeds = beds.length;
+    const openBeds = dedupedBeds().length;
+    const bedsUnavailable = bedsLoadFailed || openBeds === 0;
     const emptyCount = emptyBedNames().length;
-    const vent = patients.filter((p) => p.ventilator).length;
-    const fall = patients.filter((p) => isHigh(p.fallRisk)).length;
-    const press = patients.filter((p) => isHigh(p.pressureDamageRisk)).length;
-    const neu = patients.filter((p) => !!p.newAdmission).length;
-    // 在科不含其他，其他单独计数；空床口径不变（OPO 床为占用）
+    // 临床 KPI 与大屏同口径：呼吸机/跌倒/压疮/今日新收均排除「其他」标记患者
+    const clinical = patients.filter((p) => !isOpo(p));
+    const vent = clinical.filter((p) => p.ventilator).length;
+    const fall = clinical.filter((p) => isHigh(p.fallRisk)).length;
+    const press = clinical.filter((p) => isHigh(p.pressureDamageRisk)).length;
+    const neu = clinical.filter((p) => !!p.newAdmission).length;
     document.getElementById('kpiInDept').innerHTML = `${inDept}<em>人</em>`;
-    document.getElementById('kpiInDept').parentElement.title = openBeds > 0
-      ? `共 ${openBeds} 床：在科 ${inDept} 人 · 其他 ${opoCount} 人 · 空床 ${emptyCount} 张`
-      : '当前在科人数（不含其他）';
-    document.getElementById('kpiOpo').innerHTML = `${opoCount}<em>人</em>`;
+    document.getElementById('kpiInDept').parentElement.title = opoLoadFailed
+      ? '其他标记读取失败，在科与临床指标可能包含其他占床患者'
+      : bedsUnavailable
+        ? '当前在科人数（不含其他）；床位数据不可用'
+        : `共 ${openBeds} 床：在科 ${inDept} 人 · 其他 ${opoCount} 人 · 空床 ${emptyCount} 张`;
+    document.getElementById('kpiOpo').innerHTML = opoLoadFailed ? '—' : `${opoCount}<em>人</em>`;
+    document.getElementById('kpiOpo').parentElement.title = opoLoadFailed
+      ? '其他标记读取失败，暂不可用' : '其他占床（手动标记）';
     const countBadge = document.getElementById('opoCount');
-    countBadge.hidden = opoCount === 0;
+    countBadge.hidden = opoLoadFailed || opoCount === 0;
     countBadge.textContent = opoCount ? String(opoCount) : '';
-    document.getElementById('kpiEmpty').innerHTML = openBeds > 0 ? `${emptyCount}<em>张</em>` : '—';
+    document.getElementById('kpiEmpty').innerHTML = bedsUnavailable ? '—' : `${emptyCount}<em>张</em>`;
+    document.getElementById('kpiEmpty').parentElement.title = bedsUnavailable
+      ? '床位数据不可用，空床暂无法核对' : `空床 ${emptyCount} 张`;
     document.getElementById('kpiVent').innerHTML = `${vent}<em>人</em>`;
+    document.getElementById('kpiVent').parentElement.title = '呼吸机在用（不含其他标记患者）';
     document.getElementById('kpiFall').innerHTML = `${fall}<em>人</em>`;
+    document.getElementById('kpiFall').parentElement.title = '跌倒高风险（不含其他标记患者）';
     document.getElementById('kpiPressure').innerHTML = `${press}<em>人</em>`;
-    document.getElementById('kpiNew').innerHTML = `${neu}<em>人</em>`;
-    asOf.textContent = `数据更新 ${fmtShort(serverNow())}`;
+    document.getElementById('kpiPressure').parentElement.title = '压疮高风险（不含其他标记患者）';
+    const kpiNewEl = document.getElementById('kpiNew');
+    kpiNewEl.innerHTML = `${neu}<em>人</em>`;
+    const newLabel = kpiNewEl.parentElement.querySelector('.lab');
+    if (newLabel) newLabel.textContent = '今日新收';
+    kpiNewEl.parentElement.title = '今日 00:00 后入科（不含其他标记患者）；与大屏本班新收口径不同';
+    asOf.textContent = `数据更新 ${lastUpdatedText || fmtShort(serverNow())}`
+      + (opoLoadFailed ? ' · 其他标记读取失败' : '')
+      + (bedsLoadFailed ? ' · 床位读取失败' : '')
+      + (hostAccount ? ` · ${hostAccount}` : '');
   }
 
   function pick(id, opts) {
@@ -776,8 +857,8 @@
     const pickHtml = p ? `
       <div class="pick-card">
         <div class="t">${esc(p.bedNumber || p.hisBed || '—')}床 ${esc(p.name || '')}</div>
-        <div class="s">${ageOf(p.birthday)}岁 · 入科${icuDays(p)}天 · ${esc(p.bedDoctor || '')}</div>
-        <div class="d">${esc(p.clinicalDiagnosis || p.admissionDiagnosis || '')}</div>
+        <div class="s">${ageOf(p.birthday) == null ? '—岁' : ageOf(p.birthday) + '岁'} · 入科${icuDays(p) == null ? '—' : icuDays(p)}天 · ${esc(p.bedDoctor || '')}</div>
+        <div class="d">${esc(p.clinicalDiagnosis || p.admissionDiagnosis || '暂无诊断')}</div>
         <div class="mini-io">
           <div class="cell"><div class="l">总入量</div><div class="v">${fmtMl(p.ioInMl)}</div></div>
           <div class="cell"><div class="l">总出量</div><div class="v">${fmtMl(p.ioOutMl)}</div></div>
@@ -852,6 +933,8 @@
     const text = document.getElementById('opoBarText');
     const presetBtn = document.getElementById('btnOpoPreset');
     const saveBtn = document.getElementById('btnOpoSave');
+    saveBtn.disabled = opoSaving;
+    presetBtn.disabled = opoSaving;
     if (opoMode === 'mark') {
       text.textContent = `其他标记：已选 ${opoChecked.size} 人，核对床号姓名后保存`;
       presetBtn.textContent = '常用床设置';
@@ -865,6 +948,7 @@
 
   function enterOpoMode() {
     if (!deptCode) { toast('尚未获取科室数据'); return; }
+    if (opoLoadFailed) { toast('其他标记读取失败，暂不能进入标记保存，请刷新重试'); return; }
     if (opoMode) { exitOpoMode(); return; }
     opoMode = 'mark';
     // 预勾 = 当前生效标记 ∪ 常用床上的当前患者，一键确认即可
@@ -903,30 +987,68 @@
     const existing = new Map((opoData.marks || []).map((m) => [String(m.patientId), m]));
     return selected.map((p) => {
       const old = existing.get(String(p.id)) || {};
+      void old;
       return {
         patientId: String(p.id),
         hisPid: p.hisPid || '',
         bed: String(p.hisBed || ''),
-        markedAt: old.markedAt || '',
-        markedBy: old.markedBy || '',
+        admissionTime: p.icuAdmissionTime || '',
       };
     });
   }
 
-  async function putOpoMarks(presetBeds, marks) {
-    const response = await fetch(`/api/opo-marks/${encodeURIComponent(deptCode)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ revision: opoData.revision, presetBeds, marks, operator: hostAccount }),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error || '保存失败，请重试');
-    opoData = { revision: body.revision, presetBeds, marks };
-    // 回读一次，拿到服务端补齐的标记时间
+  async function putOpoMarks(scope, presetBeds, marks) {
+    if (opoLoadFailed) throw new Error('其他标记读取失败，暂不能保存，请刷新重试');
+    if (opoSaving) throw new Error('正在保存，请勿重复点击');
+    opoSaving = true;
+    renderOpoBar();
     try {
-      const fresh = await fetch(`/api/opo-marks/${encodeURIComponent(deptCode)}`);
-      if (fresh.ok) opoData = await fresh.json();
-    } catch (_) { /* 保存已成功，回读失败不影响 */ }
+      const payload = { revision: opoData.revision, scope };
+      if (scope === 'preset') payload.presetBeds = presetBeds;
+      if (scope === 'marks') payload.marks = marks;
+      const response = await fetch(`/api/opo-marks/${encodeURIComponent(deptCode)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const error = new Error(body.error || '保存失败，请重试');
+        error.status = response.status;
+        throw error;
+      }
+      opoData = {
+        revision: body.revision,
+        presetBeds: scope === 'preset' ? presetBeds : (opoData.presetBeds || []),
+        marks: scope === 'marks' ? marks : (opoData.marks || []),
+      };
+      try {
+        const fresh = await fetch(`/api/opo-marks/${encodeURIComponent(deptCode)}`, { cache: 'no-store' });
+        if (fresh.ok) { opoData = await fresh.json(); opoLoadFailed = false; }
+      } catch (_) { /* 保存已成功，回读失败不影响 */ }
+    } finally {
+      opoSaving = false;
+      renderOpoBar();
+    }
+  }
+
+  /** 409 冲突：保留当前勾选与模式，只刷新版本号后可再次保存，不清空选择。 */
+  async function handleOpoSaveError(error) {
+    if (error && error.status === 409) {
+      try {
+        const fresh = await fetch(`/api/opo-marks/${encodeURIComponent(deptCode)}`, { cache: 'no-store' });
+        if (fresh.ok) {
+          const data = await fresh.json();
+          opoData = data;
+          opoLoadFailed = false;
+        }
+      } catch (_) { /* 保留勾选提示即可 */ }
+      renderOpoBar();
+      renderGrid();
+      toast('其他标记已被其他人修改，勾选已保留，请核对后再次保存');
+      return;
+    }
+    toast((error && error.message) || '保存失败，请重试');
   }
 
   function saveOpoSelection() {
@@ -947,24 +1069,24 @@
     const dialog = document.getElementById('opoConfirm');
     dialog.close();
     const selected = patients.filter((p) => opoChecked.has(String(p.id)));
+    if (opoSaving) return;
     try {
-      await putOpoMarks(opoData.presetBeds || [], currentMarksPayload(selected));
+      await putOpoMarks('marks', null, currentMarksPayload(selected));
       exitOpoMode();
       toast(selected.length ? `已保存 其他标记 ${selected.length} 人` : '已清除 其他标记');
     } catch (error) {
-      toast(error.message || '保存失败，请重试');
-      exitOpoMode();
-      load();
+      await handleOpoSaveError(error);
     }
   }
 
   async function savePresetBeds() {
-    const presetBeds = beds
+    if (opoSaving) return;
+    const presetBeds = dedupedBeds()
       .filter((b) => opoPresetChecked.has(bedKey(b.showName || b.hisName)))
       .map((b) => b.showName || b.hisName);
     try {
-      // 保存常用床时标记保持当前生效集合（顺带清理已离科的过期标记）
-      await putOpoMarks(presetBeds, currentMarksPayload(opoPatients()));
+      // 只保存常用床，不触碰标记（服务端按 scope 保留标记）
+      await putOpoMarks('preset', presetBeds, null);
       const presetKeys = presetBedKeys();
       patients.forEach((p) => {
         if (presetKeys.has(patientBedKey(p))) opoChecked.add(String(p.id));
@@ -972,9 +1094,7 @@
       backToMarkMode();
       toast('常用床已保存');
     } catch (error) {
-      toast(error.message || '保存失败，请重试');
-      exitOpoMode();
-      load();
+      await handleOpoSaveError(error);
     }
   }
 
@@ -982,26 +1102,47 @@
   async function load() {
     if (!deptCode) return;
     const current = ++sequence;
+    const requestDept = deptCode;
     const firstLoad = grid.hidden;
     if (firstLoad) showState('正在加载患者', '正在获取在科患者…', false);
+    const stale = () => current !== sequence || requestDept !== deptCode;
     try {
       const [bedResponse, patientResponse, opoResponse] = await Promise.all([
-        fetch(`/api/patients/config-beds/${encodeURIComponent(deptCode)}`),
-        fetch(`/api/patients/dashboard/${encodeURIComponent(deptCode)}`),
-        fetch(`/api/opo-marks/${encodeURIComponent(deptCode)}`).catch(() => null),
+        fetch(`/api/patients/config-beds/${encodeURIComponent(requestDept)}`, { cache: 'no-store' })
+          .catch(() => null),
+        fetch(`/api/patients/dashboard/${encodeURIComponent(requestDept)}`, { cache: 'no-store' }),
+        fetch(`/api/opo-marks/${encodeURIComponent(requestDept)}`, { cache: 'no-store' })
+          .catch(() => null),
       ]);
+      if (stale()) return;
       if (!patientResponse.ok) throw new Error('patient request failed');
-      beds = bedResponse.ok ? await bedResponse.json() : [];
-      if (opoResponse && opoResponse.ok && !opoMode) {
-        const data = await opoResponse.json().catch(() => null);
-        if (data) opoData = data;
+      const bedData = bedResponse && bedResponse.ok
+        ? await bedResponse.json().catch(() => null) : null;
+      if (stale()) return;
+      bedsLoadFailed = !Array.isArray(bedData);
+      beds = Array.isArray(bedData) ? bedData : [];
+      const opoJson = opoResponse && opoResponse.ok
+        ? await opoResponse.json().catch(() => null) : null;
+      if (stale()) return;
+      if (opoJson && Array.isArray(opoJson.marks) && Array.isArray(opoJson.presetBeds)) {
+        if (!opoMode) opoData = opoJson;
+        opoLoadFailed = false;
+      } else {
+        // 读取失败禁止用空数据进入标记保存，KPI 明示不可用
+        opoLoadFailed = true;
+        if (opoMode) {
+          opoMode = null;
+          opoChecked = new Set();
+          opoPresetChecked = new Set();
+          renderOpoBar();
+        }
       }
       const data = await patientResponse.json();
-      if (current !== sequence) return;
+      if (stale()) return;
       syncServerClock(patientResponse.headers.get("X-Server-Time") || patientResponse.headers.get("Date"));
+      lastUpdatedText = fmtShort(serverNow());
       patients = Array.isArray(data) ? data : [];
       window.dispatchEvent(new Event('patient-card-context-changed'));
-      // 刷新后选中患者可能已出科
       if (activeId && !patients.some((p) => p.id === activeId)) {
         activeId = null;
       }
@@ -1010,18 +1151,32 @@
       renderGrid();
       hideState();
       if (activeId) renderDrawer();
+      if (opoLoadFailed) toast('其他标记读取失败，相关指标暂不可用');
+      else if (bedsLoadFailed) toast('床位数据读取失败，空床暂不可用');
     } catch (_) {
-      if (current === sequence && grid.hidden) {
+      if (stale()) return;
+      if (grid.hidden || !patients.length) {
         showState('患者数据加载失败', '请刷新页面重试', true);
+      } else {
+        toast(`刷新失败，当前显示 ${lastUpdatedText || '上次'} 的数据`);
+        renderKpi();
       }
     }
   }
 
   window.addEventListener('message', (event) => {
+    // 只接受父窗口消息；独立打开时不接受外部消息改科室/账号
+    if (window.parent === window || event.source !== window.parent) return;
+    const expectedOrigin = referrerOrigin();
+    if (expectedOrigin && event.origin !== expectedOrigin && event.origin !== window.location.origin) return;
     if (event.data && event.data.type === 'HOSPITAL_LOGOUT') {
       sequence++;
       deptCode = '';
       patients = [];
+      opoData = { revision: 0, presetBeds: [], marks: [] };
+      opoLoadFailed = false;
+      bedsLoadFailed = false;
+      lastUpdatedText = '';
       window.dispatchEvent(new Event('patient-card-context-changed'));
       beds = [];
       stopHandshake();
@@ -1031,20 +1186,23 @@
     }
     const account = event.data && (event.data.account || event.data.payload?.account);
     if (account) {
+      // 账号仅作页面显示，不作可信操作人
       hostAccount = typeof account === 'string' ? account
         : String(account.name || account.userName || account.account || '');
     }
     const received = extractDeptCode(event.data);
     if (received && received !== deptCode) {
       sequence++;deptCode = received;patients = [];beds = [];activeId = null;
-      opoData = { revision: 0, presetBeds: [], marks: [] }; opoMode = null; renderOpoBar();
+      opoData = { revision: 0, presetBeds: [], marks: [] }; opoMode = null;
+      opoLoadFailed = false; bedsLoadFailed = false; lastUpdatedText = '';
+      renderOpoBar();
       window.dispatchEvent(new Event('patient-card-context-changed'));
       stopHandshake();
       load();
     }
   });
 
-  window.patientCardHandoverContext = () => ({deptCode, patients: patients.map(p => ({id: p.id, name: p.name, bed: p.hisBed, encounter: JSON.stringify([p.mrn,p.hisPid,p.admissionTime,p.icuAdmissionTime])}))});
+  window.patientCardHandoverContext = () => ({deptCode, patients: patients.map(p => ({id: p.id, name: p.name, bed: p.hisBed, other: isOpo(p), encounter: JSON.stringify([p.mrn,p.hisPid,p.admissionTime,p.icuAdmissionTime])}))});
   window.patientCardGroupContext = () => deptCode;
   window.patientCardReload = () => { groupFilter = ''; return load(); };
 

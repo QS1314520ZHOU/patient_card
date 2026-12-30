@@ -25,7 +25,7 @@ class BlbcjlClientTest {
    BlbcjlClient c=new BlbcjlClient(new ObjectMapper());
    ReflectionTestUtils.setField(c,"endpoint","http://127.0.0.1:"+server.getAddress().getPort()+"/notes");
    ReflectionTestUtils.setField(c,"accessKey","synthetic-key");ReflectionTestUtils.setField(c,"mbkmc","");ReflectionTestUtils.setField(c,"wjjgmc","");
-   ReflectionTestUtils.setField(c,"connectTimeoutMs",2000);ReflectionTestUtils.setField(c,"readTimeoutMs",2000);ReflectionTestUtils.setField(c,"maxResponseBytes",2048);
+   ReflectionTestUtils.setField(c,"allowHttpPrivateEndpoint",true);ReflectionTestUtils.setField(c,"connectTimeoutMs",2000);ReflectionTestUtils.setField(c,"readTimeoutMs",2000);ReflectionTestUtils.setField(c,"maxResponseBytes",2048);
    assertEquals(0,NoteParser.parse(c.fetch("test-mrn","W1"),"test-mrn","W1",10,1000).size()); assertTrue(checked.get());
    expectedBqdm.set("");checked.set(false);
    assertEquals(0,NoteParser.parse(c.fetch("test-mrn",""),"test-mrn","",10,1000).size());assertTrue(checked.get());

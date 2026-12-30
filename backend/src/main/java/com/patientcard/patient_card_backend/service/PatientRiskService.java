@@ -71,13 +71,14 @@ public class PatientRiskService {
         }
 
         Date[] calendarDayWindow = currentCalendarDayWindow();
-        // 卡头配色标识固定口径：北京时间 [昨日08:00, 今日08:00)
+        // 今日新收口径：北京时间今日 00:00（含）至当前时刻，未来入科不计；
+        // 与卡头 24h 新收标识（昨日 08:00~今日 08:00）和大屏本班新收是三种口径，勿混用。
         Date markNow = new Date();
         for (Patient patient : patients) {
             Date admittedAt = patient.getIcuAdmissionTime();
             patient.setNewAdmission(admittedAt != null
                     && !admittedAt.before(calendarDayWindow[0])
-                    && admittedAt.before(calendarDayWindow[1]));
+                    && !admittedAt.after(markNow));
             patient.setNewAdmission24h(DeptOverviewService.isNewAdmission24h(admittedAt, markNow));
             String admissionType = patient.getAdmissionType() == null ? "" : patient.getAdmissionType().trim();
             patient.setHospitalAdmission(AdmissionTypeFlags.hospitalAdmission(admissionType));
@@ -89,13 +90,25 @@ public class PatientRiskService {
                 .map(Patient::getId)
                 .filter(value -> value != null && !value.trim().isEmpty())
                 .collect(Collectors.toSet());
-        Map<String, Map<String, RiskAssessment>> scoreMap = findLatestScores(patientIds);
+        Map<String, Date> admissionById = new HashMap<>();
+        for (Patient patient : patients) {
+            if (patient.getId() != null) admissionById.put(patient.getId(), patient.getIcuAdmissionTime());
+        }
+        Map<String, Map<String, RiskAssessment>> scoreMap =
+                findLatestScores(patientIds, cardScoreTypes(), admissionById, markNow);
 
         Set<String> hisPids = patients.stream()
                 .map(Patient::getHisPid)
                 .filter(value -> value != null && !value.trim().isEmpty())
                 .collect(Collectors.toSet());
-        Map<String, RiskAssessment> vteMap = vteAssessmentService.findLatestByPatientGuids(hisPids);
+        Map<String, Date> admissionByHisPid = new HashMap<>();
+        for (Patient patient : patients) {
+            if (patient.getHisPid() != null && !patient.getHisPid().trim().isEmpty()) {
+                admissionByHisPid.put(patient.getHisPid().trim(), patient.getIcuAdmissionTime());
+            }
+        }
+        Map<String, RiskAssessment> vteMap =
+                vteAssessmentService.findLatestByPatientGuids(hisPids, admissionByHisPid, markNow);
         if (vteMap == null) {
             // 来源不可用：卡片不出 VTE 标签，不冒充“无风险”
             vteMap = Collections.emptyMap();
@@ -109,22 +122,25 @@ public class PatientRiskService {
             if (fallScoreType != null && !fallScoreType.trim().isEmpty()) {
                 patient.setFallRisk(patientScores.get(fallScoreType.trim()));
             }
-            patient.setVteRisk(vteMap.get(patient.getHisPid()));
+            patient.setVteRisk(patient.getHisPid() == null ? null : vteMap.get(patient.getHisPid().trim()));
         }
     }
 
-    /** 压力性损伤评分：按配置优先级取第一个有记录的类型（兼容生产库与本地 Braden 命名）。 */
+    /** 压力性损伤评分：跨类型按评估时间取最新（同时间按配置优先级），不按类型优先级压过更新的评估。 */
     public RiskAssessment pickPressure(Map<String, RiskAssessment> byType) {
         if (byType == null) {
             return null;
         }
+        RiskAssessment best = null;
         for (String type : getPressureTypes()) {
             RiskAssessment risk = byType.get(type);
-            if (risk != null) {
-                return risk;
-            }
+            if (risk == null) continue;
+            if (best == null) { best = risk; continue; }
+            Date t = risk.getAssessTime();
+            Date bt = best.getAssessTime();
+            if (t != null && (bt == null || t.after(bt))) best = risk;
         }
-        return null;
+        return best;
     }
 
     public List<String> getPressureTypes() {
@@ -161,9 +177,20 @@ public class PatientRiskService {
     }
 
     public Map<String, Map<String, RiskAssessment>> findLatestScores(Set<String> patientIds, List<String> scoreTypes) {
-        if (patientIds.isEmpty() || scoreTypes == null || scoreTypes.isEmpty()) {
+        return findLatestScores(patientIds, scoreTypes, Collections.emptyMap(), new Date());
+    }
+
+    /**
+     * 最新有效评估：评估时间须不晚于 now，且有入科时间时不早于入科时间；
+     * 分值超量程或无法解析的记录视为无效，回退上一条有效记录，不截断小数。
+     */
+    public Map<String, Map<String, RiskAssessment>> findLatestScores(
+            Set<String> patientIds, List<String> scoreTypes,
+            Map<String, Date> admissionByPatientId, Date now) {
+        if (patientIds == null || patientIds.isEmpty() || scoreTypes == null || scoreTypes.isEmpty()) {
             return Collections.emptyMap();
         }
+        Date asOf = now == null ? new Date() : now;
         Query query = new Query(Criteria.where("pid").in(patientIds)
                 .and("scoreType").in(scoreTypes)
                 .and("valid").is(true));
@@ -181,34 +208,71 @@ public class PatientRiskService {
             if (byType.containsKey(scoreType)) {
                 continue;
             }
-            Integer total = valueAsInteger(document.get("total"));
             Date time = document.getDate("time");
-            byType.put(scoreType, assessmentFor(scoreType, total, time, document.getString("conclusion")));
+            if (!isAssessTimeValid(time, admissionByPatientId == null ? null : admissionByPatientId.get(pid), asOf)) {
+                continue;
+            }
+            Object rawTotal = document.get("total");
+            Double total = valueAsDouble(rawTotal);
+            String conclusion = document.getString("conclusion");
+            boolean hasConclusion = conclusion != null && !conclusion.trim().isEmpty();
+            if (rawTotal != null && total == null) continue;
+            if (total == null && !hasConclusion) continue;
+            if (total != null && !inRange(scoreType, total)) continue;
+            byType.put(scoreType, assessmentForValue(scoreType, total, time, conclusion));
         }
         return latest;
     }
 
+    /** 评估时效：time 不得晚于当前时刻；有入科时间时不得早于入科。 */
+    public static boolean isAssessTimeValid(Date time, Date admissionTime, Date now) {
+        if (time == null || now == null || time.after(now)) return false;
+        return admissionTime == null || !time.before(admissionTime);
+    }
+
+    /** 评估超过 48 小时为过期（stale）。 */
+    public static boolean isStale(Date time, Date now) {
+        return time != null && now != null && now.getTime() - time.getTime() > 48L * 3600_000L;
+    }
+
+    /** 已知量表量程；未知量表只拒绝负分。超量程返回 false，等级按 unknown 处理。 */
+    public boolean inRange(String scoreType, double total) {
+        if (Double.isNaN(total) || Double.isInfinite(total)) return false;
+        if (getPressureTypes().contains(scoreType)) return total >= 6 && total <= 23; // Braden
+        if (NUTRITION.equals(scoreType)) return total >= 0 && total <= 7; // NRS-2002
+        if (fallScoreType != null && fallScoreType.trim().equals(scoreType)) return total >= 0 && total <= 125; // Morse
+        return total >= 0;
+    }
+
     public RiskAssessment assessmentFor(String scoreType, Integer total, Date time) {
-        return assessmentFor(scoreType, total, time, null);
+        return assessmentForValue(scoreType, total == null ? null : total.doubleValue(), time, null);
+    }
+
+    public RiskAssessment assessmentFor(String scoreType, Integer total, Date time, String conclusion) {
+        return assessmentForValue(scoreType, total == null ? null : total.doubleValue(), time, conclusion);
     }
 
     /**
-     * @param conclusion 院内录入的结论（如跌倒评估“高风险”），优先于自算阈值
+     * @param conclusion 院内录入的结论（如跌倒评估“高风险”），优先于自算阈值；
+     *                   分值保留小数参与判定，不截断（如 Braden 12.5 不按 12 判高危）。
      */
-    public RiskAssessment assessmentFor(String scoreType, Integer total, Date time, String conclusion) {
+    public RiskAssessment assessmentForValue(String scoreType, Double total, Date time, String conclusion) {
         String level = "unknown";
         String result = "未分级";
+        String scoreText = total == null ? null : formatScore(total);
+        if (total != null && !inRange(scoreType, total)) {
+            return new RiskAssessment("unknown", "未分级", scoreText, time, scoreType);
+        }
         // 跌倒、压疮优先使用院内结论，保留极度风险等原始分级
-        if (((fallScoreType != null && fallScoreType.equals(scoreType))
+        if (((fallScoreType != null && fallScoreType.trim().equals(scoreType))
                 || getPressureTypes().contains(scoreType))
                 && conclusion != null && !conclusion.trim().isEmpty()) {
             level = levelFromConclusion(conclusion);
             result = conclusion.trim();
-            return new RiskAssessment(level, result, total == null ? null : String.valueOf(total), time, scoreType);
+            return new RiskAssessment(level, result, scoreText, time, scoreType);
         }
         if (total != null) {
             if (pipeScoreType != null && pipeScoreType.trim().equals(scoreType)) {
-                // 现场：total>5 为高危
                 if (total > 5) {
                     level = "high";
                     result = "高危";
@@ -217,7 +281,6 @@ public class PatientRiskService {
                     result = "低危";
                 }
             } else if (getPressureTypes().contains(scoreType)) {
-                // 院内 Braden 配置：9分及以下极度危险，10～12分高度危险。
                 if (total <= pressureExtremeMax) {
                     level = "high";
                     result = "极度危险";
@@ -232,7 +295,6 @@ public class PatientRiskService {
                     result = "低危";
                 }
             } else if (NUTRITION.equals(scoreType)) {
-                // 默认按 NRS-2002 三段展示；阈值可按院内规范调整。
                 if (total >= nutritionHighMin) {
                     level = "high";
                     result = "高危";
@@ -243,8 +305,7 @@ public class PatientRiskService {
                     level = "low";
                     result = "低危";
                 }
-            } else if (fallScoreType != null && fallScoreType.equals(scoreType)) {
-                // 无结论时回退：分值越高风险越高（如 Morse），阈值按院内量表配置。
+            } else if (fallScoreType != null && fallScoreType.trim().equals(scoreType)) {
                 if (total >= fallHighMin) {
                     level = "high";
                     result = "高危";
@@ -257,20 +318,42 @@ public class PatientRiskService {
                 }
             }
         }
-        return new RiskAssessment(level, result, total == null ? null : String.valueOf(total), time, scoreType);
+        return new RiskAssessment(level, result, scoreText, time, scoreType);
     }
 
-    private String levelFromConclusion(String conclusion) {
-        if (conclusion.contains("极度风险") || conclusion.contains("极度危险") || conclusion.contains("高")) {
-            return "high";
-        }
-        if (conclusion.contains("中")) {
-            return "medium";
-        }
-        if (conclusion.contains("低") || conclusion.contains("无")) {
-            return "low";
-        }
+    static String formatScore(double total) {
+        if (total == Math.rint(total)) return String.valueOf((long) total);
+        return String.valueOf(total);
+    }
+
+    /**
+     * 结论词表（跌倒/压疮/VTE 共用）：高风险与高危都认；
+     * 否定词（无/未/非/不/没有/未达/未见）修饰的高不判 high。
+     */
+    public static String levelFromConclusion(String conclusion) {
+        if (conclusion == null || conclusion.trim().isEmpty()) return "unknown";
+        String text = conclusion.trim();
+        if (hasPositiveHigh(text)) return "high";
+        if (text.contains("中")) return "medium";
+        if (text.contains("低") || text.contains("无风险") || text.contains("无危险")) return "low";
+        // 仅有被否定的高（如“非高风险”“未达高危”）：不能反推低危
         return "unknown";
+    }
+
+    private static boolean hasPositiveHigh(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            boolean extreme = text.startsWith("极度风险", i) || text.startsWith("极度危险", i);
+            boolean high = text.charAt(i) == '高';
+            if (!extreme && !high) continue;
+            String before = text.substring(Math.max(0, i - 3), i);
+            if (before.endsWith("无") || before.endsWith("未") || before.endsWith("非")
+                    || before.endsWith("不") || before.endsWith("没有")
+                    || before.endsWith("未达") || before.endsWith("未见") || before.endsWith("未到")) {
+                continue;
+            }
+            return true;
+        }
+        return false;
     }
 
     public String getFallScoreType() {
@@ -294,13 +377,13 @@ public class PatientRiskService {
         return value == null ? null : String.valueOf(value);
     }
 
-    private Integer valueAsInteger(Object value) {
+    private Double valueAsDouble(Object value) {
         if (value instanceof Number) {
-            return ((Number) value).intValue();
+            return ((Number) value).doubleValue();
         }
         if (value != null) {
             try {
-                return Integer.parseInt(String.valueOf(value));
+                return Double.parseDouble(String.valueOf(value).trim());
             } catch (NumberFormatException ignored) {
                 return null;
             }

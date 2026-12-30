@@ -149,7 +149,11 @@ export class PatientCardComponent implements OnInit, AfterViewInit, OnDestroy {
       },
       error: () => {
         if (sequence === this.requestSequence) {
-          this.configBeds = [];
+          // 床位配置刷新失败时保留上次配置，继续刷新患者并提示。
+          if (this.configBeds.length === 0) {
+            this.configBeds = [];
+          }
+          this.errorMessage = '床位配置刷新失败，显示上次数据';
           this.loadPatients(sequence, deptCode);
         }
       }
@@ -170,12 +174,16 @@ export class PatientCardComponent implements OnInit, AfterViewInit, OnDestroy {
         }
         this.renderPatients(patients || []);
         this.loading = false;
-        this.errorMessage = '';
+        if (!this.errorMessage.startsWith('床位配置')) {
+          this.errorMessage = '';
+        }
       },
       error: () => {
         if (currentSequence === this.requestSequence) {
           this.loading = false;
-          this.errorMessage = '患者数据加载失败';
+          this.errorMessage = this.patients.length > 0
+            ? '患者数据刷新失败，显示上次数据'
+            : '患者数据加载失败';
         }
       }
     });
@@ -322,8 +330,23 @@ export class PatientCardComponent implements OnInit, AfterViewInit, OnDestroy {
     return Math.max(0, age);
   }
 
+  genderLabel(gender?: string): string {
+    const value = (gender || '').trim();
+    if (['男', '1', 'M', 'm', 'Male', 'male'].includes(value)) {
+      return '男';
+    }
+    if (['女', '2', 'F', 'f', 'Female', 'female'].includes(value)) {
+      return '女';
+    }
+    return '未知';
+  }
+
   private getAvatarSrc(age: number, gender?: string): string | undefined {
-    const suffix = gender === 'Male' ? 'man' : 'woman';
+    const label = this.genderLabel(gender);
+    if (label === '未知') {
+      return undefined;
+    }
+    const suffix = label === '男' ? 'man' : 'woman';
     if (age === 0) return `assets/baby-${suffix}.png`;
     if (age <= 6) return `assets/toddler-${suffix}.png`;
     if (age <= 14) return `assets/child-${suffix}.png`;

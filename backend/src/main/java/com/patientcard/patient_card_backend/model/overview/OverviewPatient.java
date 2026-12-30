@@ -16,7 +16,6 @@ public class OverviewPatient {
     private Integer age;
     private String gender;
     private String mrn;
-    private String tel;
     private String diagnosis;
     private String medicalGroup;
     /** 其他占床手动标记（绑患者）：不计入在科人数与医疗组，交班/危急值等临床清单保留 */
@@ -35,6 +34,8 @@ public class OverviewPatient {
     private Boolean ventilator;
     /** 呼吸机模式：bedside code=param_HuXiMoShi 最新非空 strVal；null=未采集到 */
     private String ventMode;
+    /** 呼吸模式采集时间（模式仅在采集时效内展示） */
+    private Date ventModeTime;
     /** high | medium | low | unknown | none(未评估) */
     private String fallLevel;
     private String fallResult;
@@ -45,9 +46,20 @@ public class OverviewPatient {
     private String pressureScore;
     private Date pressureAssessTime;
     private String pipeLevel;
+    private String pipeResult;
+    private Date pipeAssessTime;
     private String nutritionLevel;
+    private String nutritionResult;
+    private Date nutritionAssessTime;
     private String vteLevel;
     private String vteResult;
+    private Date vteAssessTime;
+    /** 评估超过 48 小时标过期（仍展示原结论，不冒充当前评估） */
+    private Boolean fallStale;
+    private Boolean pressureStale;
+    private Boolean pipeStale;
+    private Boolean nutritionStale;
+    private Boolean vteStale;
 
     // ===== 生命支持 / 微泵 =====
     private Boolean crrt;
@@ -74,6 +86,10 @@ public class OverviewPatient {
     private Integer apacheII;
     private Integer apacheDelta;
     private Date apacheTime;
+    private Boolean rassStale;
+    private Boolean gcsStale;
+    private Boolean sofaStale;
+    private Boolean apacheStale;
 
     // ===== 三管留置 =====
     private java.util.List<TubeChip> tubes;
@@ -90,5 +106,7 @@ public class OverviewPatient {
     private Integer criticalHandled;
     /** 其中发布于事件窗之前、由上一班跨班承接的未闭环项 */
     private Integer criticalCarried;
+    /** 状态无法识别的危急值项数（单列，不计入未闭环） */
+    private Integer criticalUnknown;
     private java.util.List<CriticalItem> criticals;
 }

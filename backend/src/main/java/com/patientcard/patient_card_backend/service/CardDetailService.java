@@ -37,7 +37,7 @@ import java.util.stream.Collectors;
 @Service
 public class CardDetailService {
 
-    public static final String NOTE_CRITICAL_FAILED = "criticalValue 危急值查询失败";
+    public static final String NOTE_CRITICAL_FAILED = "危急值查询失败";
 
     private static final ZoneId HOSPITAL_ZONE = ZoneId.of("Asia/Shanghai");
     private static final String CENTER_COLLECTION_ORDERS = "VI_ICU_ZYYZ";
@@ -281,13 +281,13 @@ public class CardDetailService {
         Map<String, OverviewPatient> byHis = new HashMap<>();
         for (OverviewPatient p : patients) {
             byId.put(p.getId(), p);
-            if (p.getHisPid() != null) byHis.put(p.getHisPid(), p);
+            if (p.getHisPid() != null && !p.getHisPid().trim().isEmpty()) byHis.put(p.getHisPid().trim(), p);
         }
 
         enrichTubes(patients, ids, asOf, qualityNotes);
         enrichCrrt(ids, hisPids, asOf, byId, byHis, qualityNotes);
         enrichVasoactive(ids, byId, qualityNotes);
-        enrichScores(ids, byId, eventWindow, changes, qualityNotes);
+        enrichScores(ids, byId, asOf, eventWindow, changes, qualityNotes);
         enrichFluids(ids, deptCode, balanceWindow, byId, qualityNotes);
         enrichCriticals(hisPids, eventWindow, asOf, byId, byHis, changes, qualityNotes);
         enrichTubeChanges(ids, byId, eventWindow, changes, qualityNotes);
@@ -306,8 +306,10 @@ public class CardDetailService {
     private static void addChange(List<ChangeItem> changes, OverviewPatient p, String kind,
                                   String label, String detail, Date time, String source, String scope) {
         if (changes == null || p == null || time == null) return;
-        changes.add(new ChangeItem(p.getId(), p.getBed(), p.getName(),
-                kind, label, detail, time, source, scope));
+        ChangeItem item = new ChangeItem(p.getId(), p.getBed(), p.getName(),
+                kind, label, detail, time, source, scope);
+        item.setOpo(Boolean.TRUE.equals(p.getOpo()));
+        changes.add(item);
     }
 
     private static boolean inWindow(Date time, Date[] window) {
@@ -327,7 +329,7 @@ public class CardDetailService {
                 byPid.computeIfAbsent(str(d.get("pid")), k -> new ArrayList<>()).add(d);
             }
         } catch (Exception ex) {
-            qualityNotes.add("tubeExe 管路查询失败：" + ex.getMessage());
+            qualityNotes.add("管路记录查询失败，管路信息暂不可用");
             return;
         }
 
@@ -437,7 +439,7 @@ public class CardDetailService {
                 if (p != null) p.setCrrt(true);
             }
         } catch (Exception ex) {
-            qualityNotes.add("deviceBind CRRT 查询失败：" + ex.getMessage());
+            qualityNotes.add("CRRT 设备记录查询失败，CRRT 信息暂不可用");
         }
     }
 
@@ -474,35 +476,39 @@ public class CardDetailService {
                 }
             }
         } catch (Exception ex) {
-            qualityNotes.add("drugExe 微泵查询失败：" + ex.getMessage());
+            qualityNotes.add("微泵用药记录查询失败，微泵信息暂不可用");
         }
     }
 
     // ================= RASS / GCS / SOFA / APACHE（含趋势） =================
 
-    private void enrichScores(Set<String> ids, Map<String, OverviewPatient> byId,
+    private void enrichScores(Set<String> ids, Map<String, OverviewPatient> byId, Date asOf,
                               Date[] eventWindow, List<ChangeItem> changes, List<String> qualityNotes) {
         try {
-            applyScore(ids, byId, rassType, "RASS", "both", eventWindow, changes, (p, cur, prev, time) -> {
+            applyScore(ids, byId, rassType, "RASS", "both", asOf, eventWindow, changes, (p, cur, prev, time) -> {
                 p.setRass(cur);
                 p.setRassTime(time);
+                p.setRassStale(PatientRiskService.isStale(time, asOf));
             });
-            applyScore(ids, byId, gcsType, "GCS", "both", eventWindow, changes, (p, cur, prev, time) -> {
+            applyScore(ids, byId, gcsType, "GCS", "both", asOf, eventWindow, changes, (p, cur, prev, time) -> {
                 p.setGcs(cur);
                 p.setGcsTime(time);
+                p.setGcsStale(PatientRiskService.isStale(time, asOf));
             });
-            applyScore(ids, byId, sofaType, "SOFA", "doctor", eventWindow, changes, (p, cur, prev, time) -> {
+            applyScore(ids, byId, sofaType, "SOFA", "doctor", asOf, eventWindow, changes, (p, cur, prev, time) -> {
                 p.setSofa(cur);
                 p.setSofaTime(time);
                 p.setSofaDelta(prev == null ? null : cur - prev);
+                p.setSofaStale(PatientRiskService.isStale(time, asOf));
             });
-            applyScore(ids, byId, apacheType, "APACHE II", "doctor", eventWindow, changes, (p, cur, prev, time) -> {
+            applyScore(ids, byId, apacheType, "APACHE II", "doctor", asOf, eventWindow, changes, (p, cur, prev, time) -> {
                 p.setApacheII(cur);
                 p.setApacheTime(time);
                 p.setApacheDelta(prev == null ? null : cur - prev);
+                p.setApacheStale(PatientRiskService.isStale(time, asOf));
             });
         } catch (Exception ex) {
-            qualityNotes.add("score 评分查询失败：" + ex.getMessage());
+            qualityNotes.add("评分记录查询失败，评分信息暂不可用");
         }
     }
 
@@ -510,29 +516,48 @@ public class CardDetailService {
         void apply(OverviewPatient p, Integer cur, Integer prev, Date time);
     }
 
+    /** 已知评分量程（整数分）：RASS -5~4、GCS 3~15、SOFA 0~24、APACHE II 0~71。 */
+    static boolean scoreInRange(String label, double value) {
+        if (value != Math.rint(value)) return false; // 小数不截断成整数分
+        switch (label) {
+            case "RASS": return value >= -5 && value <= 4;
+            case "GCS": return value >= 3 && value <= 15;
+            case "SOFA": return value >= 0 && value <= 24;
+            case "APACHE II": return value >= 0 && value <= 71;
+            default: return value >= 0;
+        }
+    }
+
     private void applyScore(Set<String> ids, Map<String, OverviewPatient> byId,
-                            String scoreType, String label, String scope,
+                            String scoreType, String label, String scope, Date asOf,
                             Date[] eventWindow, List<ChangeItem> changes, ScoreApplier applier) {
         if (ids.isEmpty() || scoreType == null || scoreType.trim().isEmpty()) return;
         Query q = new Query(Criteria.where("pid").in(ids)
                 .and("scoreType").is(scoreType).and("valid").is(true));
         q.with(Sort.by(Sort.Direction.DESC, "time"));
+        // 每人保留最新两条有效记录：最新无效（未来/入科前/超量程）时回退上一条有效
         Map<String, List<Document>> topTwo = new HashMap<>();
         for (Document d : mongoTemplate.find(q, Document.class, scoreCollection)) {
             String pid = str(d.get("pid"));
+            OverviewPatient p = byId.get(pid);
+            if (p == null) continue;
             List<Document> list = topTwo.computeIfAbsent(pid, k -> new ArrayList<>());
-            if (list.size() < 2) list.add(d);
+            if (list.size() >= 2) continue;
+            Date time = toDate(d.get("time"));
+            if (!PatientRiskService.isAssessTimeValid(time, p.getAdmissionTime(), asOf)) continue;
+            Double value = asDouble(d.get("total"));
+            if (value == null || !scoreInRange(label, value)) continue;
+            list.add(d);
         }
         for (Map.Entry<String, List<Document>> en : topTwo.entrySet()) {
             OverviewPatient p = byId.get(en.getKey());
-            if (p == null) continue;
+            if (p == null || en.getValue().isEmpty()) continue;
             Document curDoc = en.getValue().get(0);
-            Integer cur = asInt(curDoc.get("total"));
-            Integer prev = en.getValue().size() > 1 ? asInt(en.getValue().get(1).get("total")) : null;
-            if (cur == null) continue;
+            Integer cur = (int) Math.rint(asDouble(curDoc.get("total")));
+            Integer prev = en.getValue().size() > 1
+                    ? (int) Math.rint(asDouble(en.getValue().get(1).get("total"))) : null;
             Date time = toDate(curDoc.get("time"));
             applier.apply(p, cur, prev, time);
-            // 本班变化：只收有变化的评分（与上一次相同视为无变化，不上清单）
             if (inWindow(time, eventWindow)) {
                 String detail;
                 if (prev == null) {
@@ -545,7 +570,7 @@ public class CardDetailService {
                             : "（↓" + (prev - cur) + "）");
                 }
                 if (detail != null) {
-                    addChange(changes, p, "score", "评分变化", detail, time, scoreCollection, scope);
+                    addChange(changes, p, "score", "评分变化", detail, time, "评分记录", scope);
                 }
             }
         }
@@ -567,10 +592,10 @@ public class CardDetailService {
                 String size = str(d.get("size"));
                 addChange(changes, p, "tube", "管路置入",
                         type + (size == null ? "" : " " + size),
-                        toDate(d.get("startTime")), "tubeExe", "nurse");
+                        toDate(d.get("startTime")), "管路记录", "nurse");
             }
         } catch (Exception ex) {
-            qualityNotes.add("tubeExe 变化查询失败：" + ex.getMessage());
+            qualityNotes.add("管路变化记录查询失败");
         }
     }
 
@@ -596,16 +621,16 @@ public class CardDetailService {
                 Date bindTime = toDate(d.get("bindTime"));
                 if (inWindow(bindTime, window)) {
                     addChange(changes, p, "device", "支持接入", deviceLabel + "接入",
-                            bindTime, deviceBindCollection, "both");
+                            bindTime, "设备记录", "both");
                 }
                 Date unbind = toDate(d.get(ventilatorUnbindField));
                 if (inWindow(unbind, window)) {
                     addChange(changes, p, "device", "支持解除", deviceLabel + "解绑",
-                            unbind, deviceBindCollection, "both");
+                            unbind, "设备记录", "both");
                 }
             }
         } catch (Exception ex) {
-            qualityNotes.add("deviceBind 变化查询失败：" + ex.getMessage());
+            qualityNotes.add("设备变化记录查询失败");
         }
     }
 
@@ -637,11 +662,11 @@ public class CardDetailService {
                 if (!hits.isEmpty()) {
                     addChange(changes, p, "drug", "微泵启用",
                             String.join("/", hits), toDate(d.get("startTime")),
-                            "drugExe", "both");
+                            "用药记录", "both");
                 }
             }
         } catch (Exception ex) {
-            qualityNotes.add("drugExe 变化查询失败：" + ex.getMessage());
+            qualityNotes.add("微泵变化记录查询失败");
         }
     }
 
@@ -684,7 +709,7 @@ public class CardDetailService {
                 }
             }
         } catch (Exception ex) {
-            qualityNotes.add("configLiquidBalance 读取失败，使用默认出入量码：" + ex.getMessage());
+            qualityNotes.add("出入量配置读取失败，已按默认口径统计");
         }
 
         Set<String> allCodes = new HashSet<>(inCodes);
@@ -711,7 +736,7 @@ public class CardDetailService {
                 if (!urineCode.isEmpty() && urineCode.equals(code)) acc[2] += value;
             }
         } catch (Exception ex) {
-            qualityNotes.add("bedside 出入量查询失败：" + ex.getMessage());
+            qualityNotes.add("出入量记录查询失败，出入量暂不可用");
             return;
         }
 
@@ -729,26 +754,54 @@ public class CardDetailService {
     // ================= 危急值（未闭环跨班承接 / 窗内已闭环） =================
 
     /**
-     * 未闭环（criticalValue.status 非已闭环取值）不受事件窗限制，跨班承接始终展示；
-     * 已闭环只统计事件窗内的，避免用历史已闭环项充数。
-     * 判定来源只有源系统的 status 字段，handleTime 一并给出供人工核对，不做推断。
+     * 危急值口径：
+     * - 未闭环（状态明确为未处理类）不受事件窗限制，跨班承接 = 发布于窗起点之前且仍未闭环；
+     * - 已处置只统计处置时间落在事件窗内且已闭环的项（发布在窗外、窗内闭环也算本窗已处置）；
+     * - 状态无法识别的项单列质量说明，不算未闭环；
+     * - 无住院标识的患者无法核对，计数保持未知（null），不编造 0。
      */
     private void enrichCriticals(Set<String> hisPids, Date[] eventWindow, Date asOf,
                                  Map<String, OverviewPatient> byId, Map<String, OverviewPatient> byHis,
                                  List<ChangeItem> changes, List<String> qualityNotes) {
-        if (hisPids.isEmpty() || eventWindow == null) return;
+        if (eventWindow == null) return;
+        if (hisPids.isEmpty()) {
+            qualityNotes.add("在科患者均无住院标识，危急值无法核对");
+            return;
+        }
         Date from = eventWindow[0];
         Date to = eventWindow[1];
         try {
-            Criteria pendingOrInWindow = new Criteria().orOperator(
-                    // 未闭环：status 不属于已闭环取值（含缺失），跨班承接
-                    Criteria.where("status").nin(true, "True", "true", "1", "已处理"),
-                    Criteria.where("publishTime").gte(from).lt(to));
-            Query q = new Query(Criteria.where("pid").in(hisPids).andOperator(pendingOrInWindow));
+            List<Object> handledValues = Arrays.asList(true, "True", "true", "1", 1, "已处理", "已闭环");
+            List<Object> pendingValues = Arrays.asList(false, "False", "false", "0", 0, "未处理", "待处理", "未闭环");
+            List<Object> knownValues = new ArrayList<>(handledValues);
+            knownValues.addAll(pendingValues);
+            Criteria branches = new Criteria().orOperator(
+                    // 未闭环跨班承接：不限发布时间
+                    Criteria.where("status").in(pendingValues),
+                    // 本窗已处置：已闭环且处置时间在窗内（查询即带处置时间分支）
+                    Criteria.where("status").in(handledValues)
+                            .and("handleTime").gte(from).lt(to),
+                    // 状态未知：只取窗内发布/处置的单列说明，避免拉取全部历史
+                    Criteria.where("status").nin(knownValues)
+                            .andOperator(new Criteria().orOperator(
+                                    Criteria.where("publishTime").gte(from).lt(to),
+                                    Criteria.where("handleTime").gte(from).lt(to))));
+            Query q = new Query(Criteria.where("pid").in(hisPids).andOperator(branches));
             q.with(Sort.by(Sort.Direction.DESC, "publishTime"));
             Map<String, List<Document>> byPid = new HashMap<>();
             for (Document d : mongoTemplate.find(q, Document.class, "criticalValue")) {
                 byPid.computeIfAbsent(str(d.get("pid")), k -> new ArrayList<>()).add(d);
+            }
+            int unknownTotal = 0;
+            // 有住院标识且查询成功的患者先置 0/空清单，与“未知（null）”区分
+            for (OverviewPatient p : byHis.values()) {
+                if (p.getHisPid() != null && !p.getHisPid().trim().isEmpty()) {
+                    p.setCriticalPending(0);
+                    p.setCriticalHandled(0);
+                    p.setCriticalCarried(0);
+                    p.setCriticalUnknown(0);
+                    p.setCriticals(new ArrayList<>());
+                }
             }
             for (Map.Entry<String, List<Document>> en : byPid.entrySet()) {
                 OverviewPatient p = byId.get(en.getKey());
@@ -757,49 +810,57 @@ public class CardDetailService {
                 int pending = 0;
                 int handled = 0;
                 int carried = 0;
+                int unknown = 0;
                 List<CriticalItem> items = new ArrayList<>();
                 for (Document d : en.getValue()) {
-                    boolean isHandled = isCriticalHandled(d);
+                    String state = criticalState(d);
                     Date publish = toDate(d.get("publishTime"));
                     Date handleTime = toDate(d.get("handleTime"));
-                    boolean inWindow = inWindow(publish, eventWindow);
-                    if (isHandled) {
-                        if (inWindow) handled++;
-                    } else {
+                    boolean publishInWindow = inWindow(publish, eventWindow);
+                    boolean handledInWindow = "handled".equals(state) && inWindow(handleTime, eventWindow);
+                    if ("handled".equals(state)) {
+                        if (handledInWindow) handled++;
+                        else continue; // 窗外闭环不展示、不计数
+                    } else if ("pending".equals(state)) {
                         pending++;
-                        if (!inWindow) carried++;
+                        if (publish != null && publish.before(from)) carried++;
+                    } else {
+                        unknown++;
+                        unknownTotal++;
                     }
                     CriticalItem item = new CriticalItem();
                     item.setItem(str(d.get("lisItem")));
                     item.setValue(str(d.get("value")));
                     item.setTime(publish);
-                    item.setHandled(isHandled);
+                    item.setHandled("handled".equals(state));
                     item.setHandleTime(handleTime);
-                    item.setCarriedOver(!isHandled && !inWindow);
+                    item.setCarriedOver("pending".equals(state) && publish != null && publish.before(from));
                     item.setAgeHours(publish == null ? null
                             : (int) Math.max(0, (asOf.getTime() - publish.getTime()) / 3600000L));
                     items.add(item);
 
-                    // 变化清单只收事件窗内的事件；跨班承接项不冒充“本班新发生”
-                    if (inWindow) {
+                    if (publishInWindow) {
                         addChange(changes, p, "critical", "危急值新增",
-                                itemLabel(item), publish, "criticalValue", "both");
+                                itemLabel(item), publish, "危急值记录", "both");
                     }
-                    if (isHandled && inWindow(handleTime, eventWindow)) {
+                    if (handledInWindow) {
                         addChange(changes, p, "criticalClosed", "危急值闭环",
-                                itemLabel(item), handleTime, "criticalValue", "both");
+                                itemLabel(item), handleTime, "危急值记录", "both");
                     }
                 }
-                // 待闭环优先，其余按发布时间倒序，最多 10 条
                 items.sort(Comparator.comparing((CriticalItem i) -> Boolean.TRUE.equals(i.getHandled()))
                         .thenComparing(CriticalItem::getTime, Comparator.nullsLast(Comparator.reverseOrder())));
                 p.setCriticalPending(pending);
                 p.setCriticalHandled(handled);
                 p.setCriticalCarried(carried);
+                p.setCriticalUnknown(unknown);
                 p.setCriticals(items.size() > 10 ? new ArrayList<>(items.subList(0, 10)) : items);
             }
+            if (unknownTotal > 0) {
+                qualityNotes.add("危急值状态无法识别 " + unknownTotal + " 项，已单列说明，未计入未闭环");
+            }
         } catch (Exception ex) {
-            qualityNotes.add(NOTE_CRITICAL_FAILED + "：" + ex.getMessage());
+            qualityNotes.add(NOTE_CRITICAL_FAILED + "，危急值暂不可用");
         }
     }
 
@@ -808,15 +869,26 @@ public class CardDetailService {
         return (item.getItem() == null ? "" : item.getItem()) + " " + v;
     }
 
-    /**
-     * 已闭环判定只看源系统 status（true/True/1/已处理 为已闭环）；
-     * handleTime 仅作为展示与闭环变化的时间依据，不用于改判。
-     */
-    private boolean isCriticalHandled(Document d) {
+    /** handled=已闭环，pending=明确未闭环，unknown=状态无法识别（不冒充未闭环）。 */
+    static String criticalState(Document d) {
         Object status = d.get("status");
-        if (status instanceof Boolean) return (Boolean) status;
+        if (status instanceof Boolean) return (Boolean) status ? "handled" : "pending";
+        if (status instanceof Number) {
+            double n = ((Number) status).doubleValue();
+            if (n == 1) return "handled";
+            if (n == 0) return "pending";
+            return "unknown";
+        }
         String s = str(status);
-        return s != null && ("true".equalsIgnoreCase(s) || "1".equals(s) || "已处理".equals(s));
+        if (s == null) return "unknown";
+        if ("true".equalsIgnoreCase(s) || "1".equals(s) || "已处理".equals(s) || "已闭环".equals(s)) {
+            return "handled";
+        }
+        if ("false".equalsIgnoreCase(s) || "0".equals(s) || "未处理".equals(s)
+                || "待处理".equals(s) || "未闭环".equals(s)) {
+            return "pending";
+        }
+        return "unknown";
     }
 
     // ================= 隔离角标 + 夜间抢救（DataCenter） =================
@@ -827,7 +899,7 @@ public class CardDetailService {
         if (hisPids.isEmpty()) return;
         MongoTemplate center = centerProvider.getIfAvailable();
         if (center == null) {
-            qualityNotes.add("DataCenter 未配置（mongo.center.database 为空）：隔离角标与夜间抢救显示不可用");
+            qualityNotes.add("隔离与夜间抢救数据源未配置，相关标识暂不可用");
             return;
         }
         Pattern isoPattern = Pattern.compile("隔离");
@@ -846,7 +918,7 @@ public class CardDetailService {
                 p.setBedTags(resolveIsolationTags(en.getValue()));
             }
         } catch (Exception ex) {
-            qualityNotes.add("VI_ICU_ZYYZ 隔离医嘱查询失败：" + ex.getMessage());
+            qualityNotes.add("隔离医嘱查询失败，隔离标识暂不可用");
         }
 
         // 夜间抢救回溯
@@ -874,7 +946,7 @@ public class CardDetailService {
                         .collect(Collectors.joining("；")));
             }
         } catch (Exception ex) {
-            qualityNotes.add("VI_ICU_ZYYZ 抢救医嘱查询失败：" + ex.getMessage());
+            qualityNotes.add("夜间抢救医嘱查询失败，相关标识暂不可用");
         }
     }
 
@@ -985,6 +1057,18 @@ public class CardDetailService {
         if (v == null) return null;
         String s = String.valueOf(v).trim();
         return s.isEmpty() || "null".equalsIgnoreCase(s) ? null : s;
+    }
+
+    private static Double asDouble(Object v) {
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v != null) {
+            try {
+                return Double.parseDouble(String.valueOf(v).trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private static Integer asInt(Object v) {
